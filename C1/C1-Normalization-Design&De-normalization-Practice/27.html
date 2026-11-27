@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 27 - 高并发计数器表反范式化设计 (Slot Counter Pattern)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 1 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-calculator text-purple-600"></i>
+                <span>Part 03 · 高并发工程反范式化实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分布式高并发计数器设计：分片槽模式 (Slot Counter Pattern)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                InnoDB Row Lock Contention, $N$-Slot Sharding, Lock Reduction Ratio ($1/N$) &amp; Random Routing SQL
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Row Lock Contention Problem) vs Right Card (Slot Counter Pattern DDL & SQL) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Row Lock Contention Problem Breakdown (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <h3 class="text-xs font-mono font-bold text-purple-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-fire text-rose-600"></i>
+                            <span>1. 单行计数器的高并发行锁竞争死穴 (Row Lock Contention)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-mono text-[9px] font-bold">Lock Bottleneck</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        在微博爆款热搜点赞、文章阅读量、短视频播放计数等超高 QPS 场景下，若采用范式化的单行计数字段：
+                    </p>
+
+                    <!-- Anti-Pattern Single Row Update SQL Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-2 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-rose-400 font-bold">// ❌ 传统单行计数器更新：高并发下严重行锁死穴</div>
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-slate-300 text-[8px]">UPDATE article SET view_count = view_count + 1 WHERE id = 8848;</span>
+                        </div>
+                        <p class="text-slate-400 text-[8px] leading-tight font-sans">
+                            当每秒数万 QPS 同时冲击该 SQL 时，数万个线程同时抢占 `id = 8848` 这**唯一的 InnoDB 行级排他锁 (X Lock)**：
+                        </p>
+                        <div class="grid grid-cols-2 gap-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-950 border border-rose-900 text-rose-300">
+                                <strong>• 物理后果 1：Lock Wait Timeout</strong><br/>大部分连接超时报 `Lock wait timeout exceeded` 失败！
+                            </div>
+                            <div class="p-1 rounded bg-slate-950 border border-rose-900 text-rose-300">
+                                <strong>• 物理后果 2：CPU 线程池爆满</strong><br/>连接池被死死挂起，直接拖垮整台数据库 Master！
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-800 flex items-center justify-between">
+                    <span>痛点：写瓶颈不在于 CPU 计算能力，而在于对“同一行排他锁”的强行排队</span>
+                    <i class="fa-solid fa-lock text-rose-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Slot Counter Pattern DDL & Random Routing SQL (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <h3 class="text-xs font-mono font-bold text-purple-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-table-cells text-purple-600"></i>
+                            <span>2. 分片槽模式 (Slot Counter Pattern) DDL 与随机路由</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Lock Reduction $1/N$</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        将单个计数器物理化拆分为 $N$ 个独立的槽（Slots，如 $N=16$ 或 $N=64$），写入时随机路由，读取时求和：
+                    </p>
+
+                    <!-- Slot Counter DDL & SQL Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-300 font-bold">// 1. 分片计数器表物理 DDL 定义</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> article_view_counter_slots (</div>
+                        <div class="pl-2 text-slate-300">article_id <span class="text-purple-300 font-bold">BIGINT NOT NULL</span>,</div>
+                        <div class="pl-2 text-amber-300 font-bold">slot_id INT NOT NULL,              <span class="text-slate-500">// 0 ~ 15，共 16 个随机槽</span></div>
+                        <div class="pl-2 text-emerald-300 font-bold">view_count BIGINT NOT NULL DEFAULT 0, <span class="text-slate-500">// 该槽累加值</span></div>
+                        <div class="pl-2 text-slate-300"><span class="text-indigo-300 font-bold">PRIMARY KEY</span> (article_id, slot_id)</div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="pt-0.5 text-cyan-300 font-bold">// 2. 高并发写：随机路由更新，行锁竞争剧降至 1/16！</div>
+                        <div class="text-emerald-300">UPDATE article_view_counter_slots</div>
+                        <div class="text-emerald-300">SET view_count = view_count + 1</div>
+                        <div class="text-emerald-300">WHERE article_id = 8848 AND slot_id = <span class="text-amber-300">FLOOR(RAND() * 16)</span>;</div>
+
+                        <div class="pt-0.5 text-cyan-300 font-bold">// 3. 读请求：求和汇总 $16$ 行记录</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">SELECT</span> <span class="text-amber-300 font-bold">SUM</span>(view_count) <span class="text-indigo-300 font-bold">FROM</span> article_view_counter_slots <span class="text-indigo-300 font-bold">WHERE</span> article_id = 8848;</div>
+                    </div>
+
+                    <!-- Trade-off Box -->
+                    <div class="p-1.5 rounded-xl bg-white border border-purple-100 space-y-0.5 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-purple-900 font-bold">分片槽模式权衡 (Trade-off)</span>
+                            <span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-mono text-[8.5px]">Write-Heavy Choice</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight">
+                            • **收益**：行锁锁竞争概率直降为原来的 $1/N$，写并发物理吞吐量直接提升 $N$ 倍！<br/>
+                            • **代价**：读操作从单行点查变成 $N$ 行小范围索引扫描与 `SUM` 累加（可配合 Redis 缓存）。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 28 · 范式化 (3NF) vs. 反范式化 (De-normalized) 架构决策矩阵</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">分片槽模式工程启发 (Slot Counter Pattern Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        分片槽模式充分体现了**“分而治之（Divide and Conquer）”** 的高并发架构思想。不仅在 MySQL 数据库中有此模式，Java 8 的 <code class="font-mono text-purple-900 font-bold">LongAdder</code> 底层同样采用了分片槽（Cell Array）来解决超高并发累加时的 CAS 自旋锁死问题！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 27 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">27</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[67.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (26.html <- 27.html -> 28.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="26.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">高并发计数器表反范式化设计 (Slot Counter Pattern)</span>
+            <a href="28.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="26.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="28.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解分片槽模式 (Slot Counter Pattern)：</span>
+                    “向学员解构说明：在高并发点赞或播放量统计场景中，如果所有请求都去更新同一个 DB 行 `view_count = view_count + 1`，InnoDB 的行排他锁会导致几万个连接全部卡死排队。<br/>
+                    1. **解法**：新建一张分片计数器表，为每个文章创建 16 个或者 64 个槽（Slots）；<br/>
+                    2. **随机路由**：每次点赞时，用 `slot_id = FLOOR(RAND() * 16)` 随机把加一请求路由到其中一个槽上；锁竞争瞬间下降为原来的 1/16，吞吐量直接打爆！<br/>
+                    3. **联系 Java**：顺带提示学员，Java 8 的 `LongAdder` 也是类似的原理（通过 Cell 数组分片减少 CAS 自旋锁竞争）。下一个 Slide 28 将对范式化与反范式化进行架构权衡总结。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '28.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '26.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

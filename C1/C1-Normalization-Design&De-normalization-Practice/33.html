@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <!-- STREAMING_CHUNK:Configuring metadata, Tailwind CSS and KaTeX engine... -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 33 - 无感 DDL 变更机制：影子表与复制追平原理 (OSC Principle)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- STREAMING_CHUNK:Rendering header bar controls... -->
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 1 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- STREAMING_CHUNK:Building title block and slide headers... -->
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-ghost text-purple-600"></i>
+                <span>Part 04 · 数据建模与无感 Schema 变更</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                无感 DDL 变更机制：影子表与复制追平原理 (OSC Principle)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Online Schema Change (OSC) Pipeline, Shadow/Ghost Table (`_tableName_gho`), Chunk Migration &amp; Atomic RENAME
+            </p>
+        </div>
+
+        <!-- STREAMING_CHUNK:Structuring layout grid for OSC 4-step pipeline and atomic cut-over mechanics... -->
+        <!-- Content Grid: Left Card (4-Step Physical Pipeline Diagram) vs Right Card (Atomic Cut-over Mechanics & Tool Comparison) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: OSC 4-Step Physical Execution Pipeline (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <h3 class="text-xs font-mono font-bold text-purple-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-diagram-next text-purple-600"></i>
+                            <span>1. OSC (Online Schema Change) 四步无感变更管线</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">4-Step OSC Pipeline</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        为了在 7x24 小时高并发业务运行下对千万级大表追加索引或修改字段，工业界通过**影子表 (Ghost Table)** 将“阻塞性锁表”转换为“后台平滑数据搬迁”：
+                    </p>
+
+                    <!-- OSC Pipeline Steps Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-2 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-cyan-400 font-bold">// OSC 物理变更四大步骤 (Zero-Downtime Pipeline)</div>
+
+                        <!-- Step 1 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-emerald-300 font-bold block">1. 建立空影子表 (Create Ghost Table)</span>
+                            <span class="text-slate-400 text-[8px]">复制原表结构创建 `_orders_gho`，并在影子表上直接执行 `ALTER TABLE` 应用目标新 Schema。</span>
+                        </div>
+
+                        <!-- Step 2 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-purple-300 font-bold block">2. 挂载增量数据捕获 (Setup Delta Capture)</span>
+                            <span class="text-slate-400 text-[8px]">建立 DB 触发器 (`pt-osc`) 或订阅 Binlog (`gh-ost`)，实时捕获原表最新的 DML 增量变更同步给影子表。</span>
+                        </div>
+
+                        <!-- Step 3 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-teal-300 font-bold block">3. 分批存量搬迁与增量追平 (Chunk Copy &amp; Catch-up)</span>
+                            <span class="text-slate-300 text-[8px]">按主键分批（Chunk，如每批 1000 行）将原表存量数据搬迁至影子表，同时合并实时增量数据。</span>
+                        </div>
+
+                        <!-- Step 4 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-amber-800 space-y-0.5">
+                            <span class="text-amber-300 font-bold block">4. 原子表交换 (Atomic RENAME Swap)</span>
+                            <span class="text-slate-300 text-[8px]">在毫秒级元数据锁下执行：`RENAME TABLE orders TO _orders_del, _orders_gho TO orders`，完成无感交接！</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-800 flex items-center justify-between">
+                    <span>核心：原表全程保持 100% 正常读写，将昂贵的锁表成本降为毫秒级原子 RENAME</span>
+                    <i class="fa-solid fa-arrows-rotate text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- STREAMING_CHUNK:Building atomic RENAME and tool comparison card... -->
+            <!-- Right Card: Atomic Cut-over Topology & Tool Mechanics (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <h3 class="text-xs font-mono font-bold text-purple-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-[#000] fa-arrows-split-up-and-left text-purple-600"></i>
+                            <span>2. 原子交接拓扑与主流 OSC 工具机制对比</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Atomic RENAME</span>
+                    </div>
+
+                    <!-- Atomic RENAME Topology Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-300 font-bold">// 物理切表交接瞬间 (Atomic Table Swap)</div>
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-1">
+                            <div class="text-slate-300">
+                                <span class="text-slate-400">原生产表：</span> <code class="text-rose-400 font-bold">orders</code> $\xrightarrow{\text{RENAME}}$ <code class="text-slate-500 font-bold">_orders_del</code> (已退役/待异步清理)
+                            </div>
+                            <div class="text-slate-300">
+                                <span class="text-slate-400">影子表：</span> <code class="text-emerald-300 font-bold">_orders_gho</code> $\xrightarrow{\text{RENAME}}$ <code class="text-emerald-300 font-bold">orders</code> (新生产表生效!)
+                            </div>
+                        </div>
+                        <div class="text-amber-300 text-[7.5px] font-sans">
+                            • MySQL 的单条 `RENAME TABLE` 命令是**原子性事务操作**，客户端连接完全感知不到停机！
+                        </div>
+                    </div>
+
+                    <!-- Tool Mechanics Comparison Matrix -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-1 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-purple-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-code-compare text-purple-600"></i>
+                                    两大主流 OSC 工具实现路线
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-mono text-[8.5px]">Tools Comparison</span>
+                            </span>
+                            
+                            <div class="grid grid-cols-2 gap-1.5 text-[8.5px] font-sans">
+                                <div class="p-1.5 rounded bg-slate-50 border border-slate-200">
+                                    <strong class="text-purple-900 block font-mono">`pt-online-schema-change`</strong>
+                                    Percona 传统方案，在原表创建 **3 个 DB 触发器**（INSERT/UPDATE/DELETE）同步增量数据 (Slide 34)。
+                                </div>
+                                <div class="p-1.5 rounded bg-purple-50 border border-purple-200">
+                                    <strong class="text-purple-900 block font-mono">`gh-ost` (GitHub 开源) ★</strong>
+                                    无触发器 (Triggerless) 架构，**伪装成 Slave 直接读取 Binlog 日志** 追平增量，对主库零写放大 (Slide 35)。
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 34 · 触发器架构实战：`pt-online-schema-change` 运维流</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- STREAMING_CHUNK:Adding bottom callout banner and footer controls... -->
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">无感 Schema 变更工程启发 (OSC Principle Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        OSC 影子表机制充分体现了**“分而治之与渐进演进”** 的后端架构思想。它将可能导致服务几小时不可用的静态 DDL 锁表，巧妙转换为分批数据拷贝与毫秒级 RENAME 切换，支撑了千万级核心系统的 7x24 小时无感演进！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 33 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- STREAMING_CHUNK:Rendering footer navigation... -->
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">33</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[82.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (32.html <- 33.html -> 34.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="32.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">无感 DDL 变更机制：影子表与复制追平原理 (OSC Principle)</span>
+            <a href="34.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="32.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="34.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- STREAMING_CHUNK:Rendering speaker notes drawer... -->
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解影子表 (OSC) 的核心物理过程：</span>
+                    “向学员做解构说明：上一页我们看到了直接大表 DDL 的破坏性。那么大型互联网公司是如何做到在不锁表的情况下改变表结构的呢？答案就是 OSC (Online Schema Change) 影子表机制：<br/>
+                    1. 先新建一个空影子表 `_orders_gho`，直接在影子表上把新列/新索引加好；<br/>
+                    2. 建立增量捕获管道（触发器或 Binlog）；<br/>
+                    3. 按主键范围分成很多小 Batch（Chunk），把原表存量数据搬过去，顺便追平增量数据；<br/>
+                    4. 最神奇的是第 4 步：通过 `RENAME TABLE` 语句在一毫秒内把新旧表对调，对前端业务完全无感！下一个 Slide 34 将讲解传统的 `pt-online-schema-change` 工具。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- STREAMING_CHUNK:Attaching keyboard and window event listeners... -->
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '34.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '32.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

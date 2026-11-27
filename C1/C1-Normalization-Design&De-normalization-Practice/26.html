@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 26 - 一致性策略 2：基于 Binlog CDC 与 MQ 的异步最终一致性 (Async MQ &amp; CDC Pipeline)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 1 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-bolt text-purple-600"></i>
+                <span>Part 03 · 高并发工程反范式化实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                一致性策略 2：基于 Binlog CDC 与 MQ 的异步最终一致性
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Canal CDC (Change Data Capture) Pipeline, Zero App Code Intrusion, Eventual Consistency ($A + P$)
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Canal CDC Pipeline Topology) vs Right Card (4 Architectural Advantages & Idempotency) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Canal CDC Architecture & Interaction Pipeline (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <h3 class="text-xs font-mono font-bold text-purple-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-diagram-project text-purple-600"></i>
+                            <span>1. Canal CDC (Change Data Capture) 物理解耦管线</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Eventual Consistency</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        当主表与冗余表属于**不同的物理数据库或不同微服务**时，采用基于 MySQL Binlog 订阅的 CDC 异步管道完成刷脏：
+                    </p>
+
+                    <!-- Pipeline Topology Diagram Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-2 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-cyan-400 font-bold">// Canal CDC 异步刷脏架构流转 (Binlog Event Stream)</div>
+                        
+                        <!-- Step 1 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-emerald-300 font-bold block">1. User Service 写入 User DB</span>
+                            <span class="text-slate-400 text-[8px]">UPDATE users SET user_name = 'NewName' WHERE id = 1001; $\implies$ 产生 ROW 格式 Binlog</span>
+                        </div>
+
+                        <!-- Step 2 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-purple-800 space-y-0.5">
+                            <span class="text-purple-300 font-bold block">2. Canal Server 伪装成 MySQL Slave 实时拉取 Binlog</span>
+                            <span class="text-slate-400 text-[8px]">异步读取 Dump Binlog，零延迟解析出变更事件，避免数据库 CPU 与连接竞争</span>
+                        </div>
+
+                        <!-- Step 3 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-teal-300 font-bold block">3. PUSH 至 RocketMQ / Kafka (UserUpdatedEvent)</span>
+                            <span class="text-slate-300 text-[8px]">Payload: {"userId": 1001, "newName": "NewName", "eventTime": 1700000000}</span>
+                        </div>
+
+                        <!-- Step 4 -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-amber-300 font-bold block">4. Order Service 消费事件，批量更新冗余字段</span>
+                            <span class="text-slate-400 text-[8px]">UPDATE orders SET user_name = 'NewName' WHERE user_id = 1001; (幂等消费)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-800 flex items-center justify-between">
+                    <span>模式：真正的解耦——写主表只需几毫秒，冗余更新完全移至后台处理</span>
+                    <i class="fa-solid fa-arrows-split-up-and-left text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: 4 Architectural Advantages & Idempotency Safeguards (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <h3 class="text-xs font-mono font-bold text-purple-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-wand-magic-sparkles text-purple-600"></i>
+                            <span>2. CDC 架构四大工程优势与消费端幂等防线</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">4 Major Advantages</span>
+                    </div>
+
+                    <!-- 4 Advantages Stack -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans">
+                        
+                        <!-- Advantage 1 -->
+                        <div class="p-1.5 rounded-xl bg-white border border-purple-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-purple-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-ban text-purple-600"></i>
+                                    ① 业务应用代码零侵入 (Zero Intrusion)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-mono text-[8.5px]">Zero Code Change</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                User Service 只需要像平时一样正常更新 `users` 主表即可，完全不需要感知“有哪些服务冗余了这个字段”，开发极其简单。
+                            </p>
+                        </div>
+
+                        <!-- Advantage 2 -->
+                        <div class="p-1.5 rounded-xl bg-white border border-purple-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-purple-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-gauge-high text-purple-600"></i>
+                                    ② 主库写 Latency 零增加 ($A+P$)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-mono text-[8.5px]">High QPS Write</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                不需要像同步双写那样拉长本地事务或者跨库加锁。写主表极速返回，高并发性能极其强悍！
+                            </p>
+                        </div>
+
+                        <!-- Advantage 3 -->
+                        <div class="p-1.5 rounded-xl bg-white border border-purple-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-purple-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-shield-halved text-purple-600"></i>
+                                    ③ 削峰填谷与失败重试 (Fault Tolerance)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-mono text-[8.5px]">MQ Backpressure</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                若下游订单数据库短期宕机或维护，MQ 会自动暂存消息；待数据库恢复后继续消费，绝不丢失数据。
+                            </p>
+                        </div>
+
+                        <!-- Advantage 4 -->
+                        <div class="p-1.5 rounded-xl bg-white border border-amber-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="text-amber-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-arrows-rotate text-amber-600"></i>
+                                    ④ 消费端防线：幂等性与乱序校验 (Idempotency)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-mono text-[8.5px]">Version Check</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                MQ 消息可能乱序或重复。消费端更新冗余表时，必须校验时间戳：`WHERE update_time < event_time`，确保旧事件不会覆盖最新数据。
+                            </p>
+                        </div>
+
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 27 · 分布式高并发计数器设计 (Slot Counter Pattern)</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">CDC 架构工程启发 (Canal CDC Pipeline Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在大型互联网跨库与微服务场景中，**“Canal (Binlog CDC) + RocketMQ / Kafka”** 已经成为维护反范式化冗余数据与缓存数据一致性的行业标准姿势。它兼具了代码零侵入性、超高写吞吐与强大的故障容错能力！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 26 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">26</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[65.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (25.html <- 26.html -> 27.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="25.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">基于 Binlog CDC 与 MQ 的异步最终一致性 (Async MQ &amp; CDC)</span>
+            <a href="27.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="25.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="27.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解 CDC 与 MQ 异步刷脏的工业标准：</span>
+                    “向学员解构说明：上一页我们讲了同库下的同步双写。但是在真正的微服务或跨库场景下，我们不可能让用户更新服务去同步修改订单服务里的数据库。<br/>
+                    1. **Canal CDC 管道**：Canal 模拟成 MySQL Slave，实时抓取主库的 Binlog ROW 日志，代码零侵入！<br/>
+                    2. **MQ 解耦**：解析出 `UserUpdatedEvent` 发送给 RocketMQ，下游的订单服务监听 MQ，慢慢异步更新自己的冗余字段；<br/>
+                    3. **注意事项**：强调消费端一定要做**幂等性**与**乱序校验**（比较 `event_time`），防止旧事件覆盖了新数据。下一个 Slide 27 将探讨高并发计数器的分片槽设计。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '27.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '25.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

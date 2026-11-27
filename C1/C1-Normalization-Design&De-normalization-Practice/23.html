@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 23 - 反范式化模式 2：预计算汇总表与高频计数器设计 (Pre-computed Aggregates)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 1 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-calculator text-indigo-600"></i>
+                <span>Part 03 · 高并发工程反范式化实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                反范式化模式 2：预计算汇总表与高频计数器设计 (Pre-computed Aggregates)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Eliminating Real-Time `COUNT(*)` &amp; `SUM()` Scans, Dedicated Summary Tables &amp; Write-Time Incremental Updates
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Pattern Definition & SQL Aggregation Contrast) vs Right Card (DDL Schema & Maintenance Pipeline) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Pattern Definition & SQL Aggregation Contrast (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-gauge-high text-indigo-600"></i>
+                            <span>1. 预计算模式定义与 SQL 聚合检索对比</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Sub-ms Point Lookup</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        在千万级海量数据表中，对 `COUNT(*)`, `SUM(amount)`, `AVG()` 等聚合指标进行实时计算，会引发严重的**B+Tree 物理全页扫描与 Buffer Pool 换出**。预计算模式在写入时自动完成累加，将读请求转为极速单点查：
+                    </p>
+
+                    <!-- SQL Comparison Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-2 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <!-- 3NF Aggregation SQL -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-rose-400 font-bold block">// ❌ 范式化架构：每次查询均实时执行全表聚合</span>
+                            <div class="text-slate-300 text-[8px] space-y-0.5">
+                                <div><span class="text-indigo-300 font-bold">SELECT</span> merchant_id, <span class="text-rose-300 font-bold">SUM</span>(amount), <span class="text-rose-300 font-bold">COUNT</span>(*)</div>
+                                <div><span class="text-indigo-300 font-bold">FROM</span> orders</div>
+                                <div><span class="text-indigo-300 font-bold">WHERE</span> merchant_id = <span class="text-amber-300">8848</span></div>
+                                <div><span class="text-indigo-300 font-bold">GROUP BY</span> merchant_id;</div>
+                            </div>
+                            <span class="text-rose-400 text-[7.5px] block pt-0.5">代价：全索引扫描数百万行，耗时 &gt; 2 秒，CPU 100% 满载打爆！</span>
+                        </div>
+
+                        <!-- De-normalized Summary Lookup SQL -->
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                            <span class="text-emerald-400 font-bold block">// ✅ 预计算汇总表架构：极速主键点查</span>
+                            <div class="text-slate-300 text-[8px] space-y-0.5">
+                                <div><span class="text-indigo-300 font-bold">SELECT</span> total_sales_amount, total_order_count</div>
+                                <div><span class="text-indigo-300 font-bold">FROM</span> merchant_sales_summary</div>
+                                <div><span class="text-indigo-300 font-bold">WHERE</span> merchant_id = <span class="text-amber-300">8848</span>;</div>
+                            </div>
+                            <span class="text-emerald-400 text-[7.5px] block pt-0.5">收益：主键 B+Tree 唯一索引极速点查，耗时 &lt; 1ms，支持百万人并发！</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>核心价值：以极微小的写时累加开销（Write Overhead），换取海量读请求的亚毫秒级响应</span>
+                    <i class="fa-solid fa-chart-line text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: DDL Schema Definition & Maintenance Strategies (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-database text-indigo-600"></i>
+                            <span>2. 物理 DDL 结构与汇总数据维护策略</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">DDL &amp; Sync Strategy</span>
+                    </div>
+
+                    <!-- DDL Code Snippet -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-300 font-bold">// 预计算商户销售汇总表物理 DDL 定义</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> merchant_sales_summary (</div>
+                        <div class="pl-2 text-slate-300">merchant_id <span class="text-purple-300 font-bold">BIGINT PRIMARY KEY</span>,</div>
+                        <div class="pl-2 text-emerald-300 font-bold">total_sales_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00, <span class="text-slate-500">// 预计算累加金额</span></div>
+                        <div class="pl-2 text-emerald-300 font-bold">total_order_count BIGINT NOT NULL DEFAULT 0,            <span class="text-slate-500">// 预计算订单总数</span></div>
+                        <div class="pl-2 text-slate-300">last_updated_at DATETIME <span class="text-purple-300 font-bold">NOT NULL</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+
+                    <!-- Maintenance Strategy Options -->
+                    <div class="space-y-1 text-xs text-slate-700 font-sans">
+                        <div class="p-1.5 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-arrows-rotate text-indigo-600"></i>
+                                    ① 同步本地事务原子累加 (Transactional Increment)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Strict Consistency</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                在插入订单明细的同一个本地事务中，执行 <code class="font-mono text-indigo-900">UPDATE merchant_sales_summary SET total_sales_amount = total_sales_amount + ? WHERE merchant_id = ?</code>，保证绝对强一致。
+                            </p>
+                        </div>
+
+                        <div class="p-1.5 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="font-mono text-purple-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-bolt text-purple-600"></i>
+                                    ② 异步事件驱动 / MQ / CDC 清理与对账 (Async Pipeline)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-mono text-[8.5px]">Async High QPS</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                超高并发下为避免汇总行锁竞争，写操作发送 MQ 事件或通过 Binlog CDC 异步更新汇总表，并由定时 Task 周期校准（解耦写延迟）。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 24 · 冗余数据一致性维护难题与分布式同步策略</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-indigo-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-indigo-900">预计算模式工程启发 (Pre-computed Aggregates Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在读多写少的商业系统中，**“将耗时的只读计算提早到写入时刻进行（Write-time Aggregation）”** 是提升系统物理吞吐量的黄金法则。通过预计算汇总表，极大地减轻了主数据库在大并发下的 CPU 与内存计算负担！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-indigo-200 text-indigo-800 font-bold">Slide 23 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">23</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[57.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (22.html <- 23.html -> 24.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="22.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">预计算汇总表与高频计数器设计 (Pre-computed Aggregates)</span>
+            <a href="24.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="22.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="24.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员理解预计算汇总表的工程设计：</span>
+                    “向学员做解构说明：上一页我们讲了常用列的冗余，这一页讲聚合指标的预计算。<br/>
+                    1. 如果每次查商户总销售额都去执行 `SELECT SUM(amount) FROM orders WHERE merchant_id = ?`，全表扫描会吃光 CPU 并把 Buffer Pool 里的热点缓存清洗掉；<br/>
+                    2. 解决办法是新建一张 `merchant_sales_summary` 汇总表，下单时顺手做一次增量累加（`SET total_sales_amount = total_sales_amount + delta`），查询时直接按主键做毫秒级点查！<br/>
+                    下一个 Slide 24 将探讨数据冗余后的**分布式数据一致性维护难题**。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '24.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '22.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
