@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 06 - LIST 与 LIST COLUMNS 列表分区 (LIST &amp; LIST COLUMNS Partitioning)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-list-check text-cyan-600"></i>
+                <span>Part 01 · 表分区机制与物理架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                LIST 与 LIST COLUMNS 离散集合分区 (LIST &amp; LIST COLUMNS)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                VALUES IN Lists, Error 1526 Handling, Multi-Column Tuples &amp; Native String Member Matching
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Standard LIST) vs Right Card (LIST COLUMNS) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Standard LIST Partitioning (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-list text-cyan-600"></i>
+                            <span>1. 标准 LIST 分区 (VALUES IN)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Discrete Integer Sets</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        根据列值是否属于某个离散值列表集合进行数据划分。通过 <code class="font-mono text-cyan-900 font-bold">VALUES IN (...)</code> 定义，分区表达式必须返回**整数或 NULL**：
+                    </p>
+
+                    <!-- SQL Code Box for LIST -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 按门店 store_id 所在区域划分离散列表分区</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> employees (id <span class="text-purple-300 font-bold">INT</span>, store_id <span class="text-purple-300 font-bold">INT</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY LIST</span> (store_id) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pNorth VALUES IN (3, 5, 6, 9, 17)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pEast  VALUES IN (1, 2, 10, 11, 19, 20)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pWest  VALUES IN (4, 12, 13, 14, 18)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pCentral VALUES IN (7, 8, 15, 16)</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+
+                    <!-- LIST Limitations & Error 1526 Box -->
+                    <div class="p-2 rounded-xl bg-white border border-rose-200 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-rose-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                                无 MAXVALUE 兜底与 Error 1526 异常
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">Error 1526</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **无兜底分区**：LIST 分区**不存在**类似 RANGE 的 `MAXVALUE` 兜底。插入未涵盖的值直接抛出 <code class="font-mono text-rose-800">Error 1526: Table has no partition for value</code>！</li>
+                            <li>• **`INSERT IGNORE` 规避**：若使用 `INSERT IGNORE`，未命中列表的行将被直接丢弃且不抛错。</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>规则：所有预期的枚举值必须在定义时被 VALUES IN 完全穷尽覆盖</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: LIST COLUMNS Multi-Column & Non-Integer Extension (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-earth-americas text-indigo-600"></i>
+                            <span>2. LIST COLUMNS 扩展 (字符串与多列原生集合)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">String &amp; Date Native</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        <code class="font-mono text-indigo-900 font-bold">LIST COLUMNS</code> 同样消除了对整数类型的依赖，支持直接将字符串（城市名、国家代码）或日期作为集合匹配项：
+                    </p>
+
+                    <!-- SQL Code Box for LIST COLUMNS -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 城市名称字符串原生列表分区 (免映射数值编号)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> customers (city <span class="text-purple-300 font-bold">VARCHAR(15) NOT NULL</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY LIST COLUMNS</span> (city) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pRegion_1 VALUES IN ('Shanghai', 'Hangzhou', 'Suzhou')</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pRegion_2 VALUES IN ('Beijing', 'Tianjin', 'Shijiazhuang')</span></div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 续约日期列原生离散集合分区</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY LIST COLUMNS</span> (renewal) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION pWeek_1 VALUES IN ('2024-02-01', '2024-02-02', '2024-02-03')</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+
+                    <!-- LIST COLUMNS Advantage Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-bolt text-indigo-600"></i>
+                                LIST COLUMNS 业务建模价值
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Direct Mapping</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **直观映射**：省去维护“城市代码 $\leftrightarrow$ 城市名”数字转换表的繁琐逻辑，保持数据模型与业务语义一致。</li>
+                            <li>• **数据类型支持**：支持 `DATE`, `DATETIME`, `CHAR`, `VARCHAR`, `BINARY`, `VARBINARY` 及各类整数。</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 07 · HASH 与 KEY 哈希散列分区 (HASH &amp; KEY Partitioning)</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">列表分区工程启发 (LIST Partitioning Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        LIST 分区非常适合按地理区域、部门代码或业务状态进行分类隔离。在生产实践中，由于 LIST 分区缺乏 `MAXVALUE` 兜底，务必建立自动化运维监控，在新业务枚举值（如新增城市/状态码）上线前及时更新分区定义！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 6 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">06</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[15.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (5.html <- 6.html -> 7.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="5.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">LIST 与 LIST COLUMNS 离散集合分区 (LIST Partitioning)</span>
+            <a href="7.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="5.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="7.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员区分 LIST 与 LIST COLUMNS 分区：</span>
+                    “向学员做解构说明：<br/>
+                    1. **标准 LIST 分区**：通过 `VALUES IN (v1, v2, ...)` 显式指定集合成员。适合按省份、状态码、加盟区域划分数据。强调其没有 `MAXVALUE` 兜底，插入不在列表中的值会直接报 Error 1526；<br/>
+                    2. **LIST COLUMNS 分区**：可以直接使用字符串（例如城市名称 `'Shanghai', 'Beijing'`）或 `DATE` 原生列值作为集合元素，省去了建立字典编码表的麻烦；<br/>
+                    下一个 Slide 7 将讲解 HASH 与 KEY 哈希散列分区。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '7.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '5.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

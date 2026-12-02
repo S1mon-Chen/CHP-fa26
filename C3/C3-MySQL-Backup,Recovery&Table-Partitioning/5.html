@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 05 - RANGE 与 RANGE COLUMNS 范围分区 (RANGE &amp; RANGE COLUMNS Partitioning)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-arrows-split-up-and-left text-cyan-600"></i>
+                <span>Part 01 · 表分区机制与物理架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                RANGE 与 RANGE COLUMNS 范围分区 (RANGE &amp; RANGE COLUMNS)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                VALUES LESS THAN Operators, Integer Restrictions, Multi-Column Tuples &amp; Non-Integer Extension
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Standard RANGE) vs Right Card (RANGE COLUMNS) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Standard RANGE Partitioning (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-list-ol text-cyan-600"></i>
+                            <span>1. 标准 RANGE 分区 (VALUES LESS THAN)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Integer / Function</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        按连续且不重叠的数值范围将数据行分配到物理分区中。通过 <code class="font-mono text-cyan-900 font-bold">VALUES LESS THAN</code> 操作符定义上界，分区表达式必须返回**整数或 NULL**：
+                    </p>
+
+                    <!-- SQL Code Box for RANGE -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 按整数 store_id 范围分区</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> employees (id <span class="text-purple-300 font-bold">INT</span>, store_id <span class="text-purple-300 font-bold">INT</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY RANGE</span> (store_id) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p0 VALUES LESS THAN (6)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p1 VALUES LESS THAN (11)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p2 VALUES LESS THAN MAXVALUE</span></div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 按日期函数 YEAR(separated) 范围分区</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY RANGE</span> ( <span class="text-amber-300 font-bold">YEAR(separated)</span> ) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p0 VALUES LESS THAN (1991)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p1 VALUES LESS THAN (2001)</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+
+                    <!-- RANGE Limitations Box -->
+                    <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-triangle-exclamation text-amber-600"></i>
+                                标准 RANGE 分区约束条件
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 font-mono text-[8.5px]">Integer Only</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **标量整数约束**：表达式只能作用于单列且返回值必须为整数（或通过 `YEAR()`, `UNIX_TIMESTAMP()` 转换）。</li>
+                            <li>• **严格递增逻辑**：每个分区的 `VALUES LESS THAN` 边界值必须严格单调递增！</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>规则：使用 MAXVALUE 作为终极兜底分区，防止未命中界限抛出 Error 1526</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: RANGE COLUMNS Multi-Column & Non-Integer Extension (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-layer-group text-indigo-600"></i>
+                            <span>2. RANGE COLUMNS 扩展 (多列与非整数原生分区)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">MySQL 8.0 Native</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        <code class="font-mono text-indigo-900 font-bold">RANGE COLUMNS</code> 是对 RANGE 分区的重大升级：**不接受表达式，直接引用原列**，并扩展支持日期与字符串数据类型及**多列元组 (Tuples) 比对**：
+                    </p>
+
+                    <!-- SQL Code Box for RANGE COLUMNS -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 日期列原生范围分区 (免套 YEAR/TO_DAYS 函数)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> members (joined <span class="text-purple-300 font-bold">DATE NOT NULL</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY RANGE COLUMNS</span> (joined) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p0 VALUES LESS THAN ('1960-01-01')</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p1 VALUES LESS THAN ('1980-01-01')</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p2 VALUES LESS THAN (MAXVALUE)</span></div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 多列元组 (Tuples) 字典序范围分区</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY RANGE COLUMNS</span> (a, d, c) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p0 VALUES LESS THAN (5, 10, 'ggg')</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p1 VALUES LESS THAN (10, 20, 'mmm')</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+
+                    <!-- RANGE COLUMNS Advantage Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-bolt text-indigo-600"></i>
+                                RANGE COLUMNS 物理原生优势
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Types Supported</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **支持类型**：支持所有整数类型、`DATE`/`DATETIME` 及字符串类型 (`CHAR`, `VARCHAR`, `BINARY`, `VARBINARY`)。</li>
+                            <li>• **阻断函数开销**：消除对分区键套用 `YEAR()` / `UNIX_TIMESTAMP()` 的计算损耗，保护优化器分区剪枝！</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 06 · LIST 与 LIST COLUMNS 离散集合分区</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">范围分区工程启发 (RANGE Partitioning Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        按时间范围分区（如按月、按年）是企业级数据库最常见的分区场景。在 MySQL 8.0 生产实践中，强烈推荐优先使用 <code class="font-mono text-cyan-900 font-bold">RANGE COLUMNS(joined)</code> 替代套用函数的传统 <code class="font-mono text-cyan-900 font-bold">RANGE(YEAR(joined))</code>，直接针对 `DATE` 列写字符串上界，既简单清晰又能最大化提升剪枝效率！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 5 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">05</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[12.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (4.html <- 5.html -> 6.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="4.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">RANGE 与 RANGE COLUMNS 范围分区 (RANGE Partitioning)</span>
+            <a href="6.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="4.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="6.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员区分 RANGE 与 RANGE COLUMNS 分区：</span>
+                    “向学员做解构说明：<br/>
+                    1. **标准 RANGE 分区**：依靠 `VALUES LESS THAN` 操作符，要求表达式必须返回标量整数（例如 `store_id` 或者 `YEAR(joined)`）。在时间列上常常需要套一个日期函数；<br/>
+                    2. **RANGE COLUMNS 分区**：这是 MySQL 5.5+ 引入并在 MySQL 8.0 广泛使用的增强扩展。它直接支持多列 tuple (`RANGE COLUMNS(a, b)`), 并且直接原生支持非整数类型（如 `DATE`, `DATETIME`, `VARCHAR`）。在实践中，我们可以直接写 `PARTITION BY RANGE COLUMNS(joined)` 并用字符串 `'2024-01-01'` 作界限，省去了套函数的麻烦；<br/>
+                    下一个 Slide 6 将讲解 LIST 与 LIST COLUMNS 离散集合分区。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '6.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '4.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

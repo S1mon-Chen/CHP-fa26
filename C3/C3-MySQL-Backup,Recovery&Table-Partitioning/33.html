@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 33 - 利用从库节点进行离线热备 (Backups Using Replica Instances)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-cyan-600"></i>
+                <span>Part 04 · Binary Log 物理事件与增量点恢复 (PITR)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                利用从库节点进行离线热备 (Backups Using Replica Instances)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Master I/O Offloading, `STOP REPLICA SQL_THREAD`, Replication Lag Safeguards &amp; `--slave-info`
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Physical Offloading & Freeze Protocol) vs Right Card (CLI Commands & GTID Re-attachment) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Physical Offloading & Freeze Protocol (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-server text-cyan-600"></i>
+                            <span>1. 从库备份物理解耦与主库零 I/O 负载隔离</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Zero Master I/O</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1">
+                        在生产主库 (Master) 执行备份会引发 CPU 尖峰、磁盘 IOPS 爆满与 Buffer Pool 淘汰污染。利用**副本从库 (Replica)** 节点承载备份是企业级最佳实践：
+                    </p>
+
+                    <!-- KaTeX Replication Image Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">从库冻结镜像点一致性条件</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{Replica Snapshot} \equiv \text{Master State}_{T_{\text{Exec\_Pos}}} \quad \text{when } \text{Seconds\_Behind\_Master} = 0$$
+                        </div>
+                        <p class="text-[8px] text-slate-300 font-sans leading-tight">
+                            确认从库无主从延迟后停止 SQL 重放线程，冻结从库镜像，达成与主库物理完全一致！
+                        </p>
+                    </div>
+
+                    <!-- 5-Step Replica Freeze Protocol -->
+                    <div class="space-y-1 text-xs text-slate-700 font-sans">
+                        <div class="p-1.5 rounded-xl bg-white border border-cyan-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-cyan-950 flex items-center justify-between">
+                                <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-pause text-cyan-600"></i>
+                                    从库备份 5 步隔离控制协议
+                                </span>
+                                <span class="px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-800 font-mono text-[8px]">Freeze Pipeline</span>
+                            </span>
+                            <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                               <li>1. **延迟排查**：确认 `Seconds_Behind_Master == 0`（无主从追平延迟）。</li>
+                               <li>2. **冻结重放**：执行 `STOP REPLICA SQL_THREAD;` 暂停 SQL 应用，保持 I/O 线程继续接收。</li>
+                               <li>3. **记录位点**：获取主库 `Exec_Master_Log_Pos` 与 `Executed_Gtid_Set` 元数据。</li>
+                               <li>4. **物理热备**：调用 `xtrabackup --slave-info` 或 LVM 快照提取从库物理数据页。</li>
+                               <li>5. **恢复重放**：执行 `START REPLICA SQL_THREAD;` 让从库无缝追平主库。</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>法则：把最重的数据页物理拷贝留在从库，保障主库 7x24 高并发 SLA</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: CLI Commands & GTID Re-attachment (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-terminal text-indigo-600"></i>
+                            <span>2. 从库备份 CLI 指令实战与 `--slave-info` 自动位点</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">CLI Practical</span>
+                    </div>
+
+                    <!-- CLI Command Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 在从库节点查询主从状态并暂停重放线程</div>
+                        <div class="text-slate-300">mysql&gt; <span class="text-indigo-300 font-bold">SHOW REPLICA STATUS\G</span></div>
+                        <div class="text-slate-300">mysql&gt; <span class="text-rose-400 font-bold">STOP REPLICA SQL_THREAD;</span></div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 使用 XtraBackup 携带 --slave-info 自动记录主库位点与 GTID</div>
+                        <div class="text-slate-300">shell# <span class="text-indigo-300 font-bold">xtrabackup</span> --backup <span class="text-amber-300 font-bold">--slave-info</span> \</div>
+                        <div class="pl-4 text-slate-300">--target-dir=<span class="text-emerald-300">/backup/replica_snap</span></div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 3. 恢复从库 SQL 重放线程</div>
+                        <div class="text-slate-300">mysql&gt; <span class="text-emerald-300 font-bold">START REPLICA SQL_THREAD;</span></div>
+                    </div>
+
+                    <!-- GTID Auto-Positioning Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-code-branch text-indigo-600"></i>
+                                GTID 自动挂载新副本节点
+                            </span>
+                            <span class="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 font-mono text-[8px]">Auto Position</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            当利用从库备份快速搭建第三台新 Replica 副本时，借助 <code class="font-mono text-indigo-900">--slave-info</code> 生成的 <code class="font-mono text-indigo-900">xtrabackup_slave_info</code> 文件，配合 <code class="font-mono text-indigo-900">SOURCE_AUTO_POSITION = 1</code>，新节点可零人工计算位点自动挂载至主库同步！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 34 · 误删表（`DROP TABLE`）物理灾难与完整的沙箱救援演炼</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">从库热备工程启发 (Replica Backup Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        利用从库进行离线热备是高并发互联网数据库架构的灵魂法则。通过在从库停止 `SQL_THREAD` 冻结数据点，配合 `--slave-info` 和 GTID 自动位点对齐，可以在对线上主库零写阻塞、零 I/O 干扰的前提下完成高强度数据灾备！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 33 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">33</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[82.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (32.html <- 33.html -> 34.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="32.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">利用从库节点进行离线热备 (Backups Using Replica Instances)</span>
+            <a href="34.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="32.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="34.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解利用从库节点备份的工程优势：</span>
+                    “向学员做解构说明：<br/>
+                    1. **为什么在从库做备份**：在生产主库执行备份会引发 CPU 尖峰和 IOPS 暴涨，甚至会导致高并发写入锁阻塞。将备份任务移至从库节点，可以做到对主库物理完全隔离；<br/>
+                    2. **`STOP REPLICA SQL_THREAD` 冻结**：先检查 `Seconds_Behind_Master == 0`，随后停止 SQL 重放线程，冻结从库数据点，同时允许 I/O 线程继续拉取 Binlog 放置于 Relay Log 中；<br/>
+                    3. **`--slave-info` 自动记录**：使用 XtraBackup 时加上 `--slave-info`，工具会自动生成包含 `CHANGE REPLICATION SOURCE TO ...` 的配置文件，极大简化了新副本节点的拉起与 GTID 自动挂载；<br/>
+                    下一个 Slide 34 将演练完整的误删表（`DROP TABLE`）沙箱救援全流程。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '34.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '32.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 10 - MySQL 表分区对 NULL 值的物理处理机制 (Handling of NULL Values)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-ban text-cyan-600"></i>
+                <span>Part 01 · 表分区机制与物理架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                MySQL 表分区对 NULL 值的物理处理机制 (Handling of NULL Values)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                RANGE Lowest Partition Drift, LIST Explicit Values, HASH/KEY Zero-Evaluation &amp; Purge Hazards
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (RANGE & LIST Partitioning NULL Handling) vs Right Card (HASH/KEY NULL Handling & Comparison Matrix) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: RANGE & LIST NULL Handling (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-arrow-down-a-z text-cyan-600"></i>
+                            <span>1. RANGE 与 LIST 分区中的 NULL 值路由策略</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">RANGE &amp; LIST NULL</span>
+                    </div>
+
+                    <!-- RANGE NULL Handling Sub-Block -->
+                    <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1 mb-1.5">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono text-[9.5px]">
+                            <span class="text-cyan-900 font-bold">RANGE 分区：强制归入最低端分区 (`p0`)</span>
+                            <span class="px-1 py-0.2 rounded bg-cyan-50 text-cyan-800 font-mono text-[8.5px]">Lowest Partition</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            在 RANGE 分区中，<code class="font-mono text-cyan-900 font-bold">NULL</code> 值被判定为**小于任何非 NULL 值**，会被自动写入定义的最低端物理分区（如 <code class="font-mono text-amber-600 font-bold">p0</code>）。
+                        </p>
+                        <div class="p-1 rounded bg-rose-50 border border-rose-200 text-rose-800 text-[8px] space-y-0.5">
+                            <strong class="font-bold text-rose-900 block flex items-center gap-1">
+                                <i class="fa-solid fa-triangle-exclamation"></i>
+                                运维绝密警告：DROP PARTITION 误删 NULL 数据灾难
+                            </strong>
+                            <span>执行 <code class="font-mono text-rose-900 font-bold">ALTER TABLE t DROP PARTITION p0</code> 擦除首个物理分区时，存放在 <code class="font-mono text-rose-900 font-bold">p0</code> 中的所有 NULL 记录将被物理静默清空！</span>
+                        </div>
+                    </div>
+
+                    <!-- LIST NULL Handling Sub-Block -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono text-[9.5px]">
+                            <span class="text-indigo-900 font-bold">LIST 分区：必须显式声明 `VALUES IN (..., NULL)`</span>
+                            <span class="px-1 py-0.2 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Explicit LIST Match</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            LIST 分区表对 NULL 值极其严格。**只有当某个分区的枚举列表中显式包含了 NULL** 时，才允许写入；否则直接拒绝插入并抛错！
+                        </p>
+                    </div>
+
+                    <!-- SQL Code Snippet for LIST NULL -->
+                    <div class="p-2 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mt-1.5">
+                        <div class="text-cyan-400 font-bold">// LIST 分区显式匹配 NULL 语法</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> ts3 (c1 <span class="text-purple-300 font-bold">INT</span>, c2 <span class="text-purple-300 font-bold">VARCHAR(20)</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">PARTITION BY LIST</span>(c1) (</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p0 VALUES IN (0, 3, 6)</span>,</div>
+                        <div class="pl-2 text-slate-300"><span class="text-emerald-300 font-bold">PARTITION p1 VALUES IN (1, 4, 7, NULL)</span> <span class="text-amber-300 font-bold">// 显式包含 NULL</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>规则：使用 NOT NULL 约束或隐式控制首分区是防止 NULL 丢失的物理防线</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: HASH/KEY NULL Handling & Matrix (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-calculator text-indigo-600"></i>
+                            <span>2. HASH 与 KEY 分区中的 NULL 0-化处理及对照全景</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">0-Evaluation Rule</span>
+                    </div>
+
+                    <!-- KaTeX 0-Evaluation Formula Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">HASH / KEY 分区 NULL 值求值公式</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{If } \text{expr} = \text{NULL} \implies f(\text{NULL}) \equiv 0 \implies \text{Partition ID} = 0 \pmod N = 0$$
+                        </div>
+                        <p class="text-[8px] text-slate-300 font-sans leading-tight">
+                            任何计算结果为 `NULL` 的哈希表达式均被强制**估算为 0**，统一路由归入第一个分区 <code class="font-mono text-amber-300">p0</code>！
+                        </p>
+                    </div>
+
+                    <!-- Four Partitioning Types NULL Handling Comparison Matrix Table -->
+                    <div class="overflow-x-auto rounded-xl border border-indigo-100 bg-white mb-1">
+                        <table class="w-full text-left border-collapse font-sans text-[8.5px]">
+                            <thead>
+                                <tr class="border-b border-indigo-200 bg-slate-50 font-mono text-[8px] text-slate-700">
+                                    <th class="py-1 px-1.5 font-bold text-indigo-900">表分区类型</th>
+                                    <th class="py-1 px-1.5 font-bold text-slate-800">NULL 物理求值与路由逻辑</th>
+                                    <th class="py-1 px-1.5 font-bold text-slate-800">未命中处理/容错机制</th>
+                                    <th class="py-1 px-1.5 font-bold text-rose-800">物理运维隐患</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 leading-tight">
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">`RANGE`</td>
+                                    <td class="py-1 px-1.5 text-slate-600">视为 $-\infty$（小于任何值）</td>
+                                    <td class="py-1 px-1.5 text-emerald-700 font-bold">自动归入最低端分区 $p_0$</td>
+                                    <td class="py-1 px-1.5 text-rose-700 font-bold">DROP $p_0$ 会抹除全部 NULL 行！</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">`LIST`</td>
+                                    <td class="py-1 px-1.5 text-slate-600">精准匹配 `VALUES IN (...)` 列表</td>
+                                    <td class="py-1 px-1.5 text-rose-700">未列出则直接抛出 Error 1526</td>
+                                    <td class="py-1 px-1.5 text-rose-700">插入未定义 NULL 值抛错中断事务</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">`HASH`</td>
+                                    <td class="py-1 px-1.5 text-indigo-800">表达式强制估值为 0</td>
+                                    <td class="py-1 px-1.5 text-emerald-700 font-bold">自动路由归入分区 $p_0$</td>
+                                    <td class="py-1 px-1.5 text-amber-700">大量 NULL 会导致 $p_0$ 数据偏斜</td>
+                                </tr>
+                                <tr class="bg-indigo-50/50">
+                                    <td class="py-1 px-1.5 font-mono text-indigo-900 font-bold">`KEY`</td>
+                                    <td class="py-1 px-1.5 text-indigo-800">服务器内部哈希函数强制算作 0</td>
+                                    <td class="py-1 px-1.5 text-emerald-700 font-bold">自动路由归入分区 $p_0$</td>
+                                    <td class="py-1 px-1.5 text-amber-700">大量 NULL 会导致 $p_0$ 数据偏斜</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 11 · 表分区的维护指令（ADD, DROP, REORGANIZE, COALESCE）</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">表分区 NULL 处理工程启发 (NULL Handling Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在生产表设计中，强烈建议将分区列声明为 <code class="font-mono text-cyan-900 font-bold">NOT NULL</code>，以阻断未知路由悬挂。对于 RANGE 分区，若允许 NULL 存在，务必警惕定期滚动清除最老历史分区（`DROP PARTITION p0`）时引发的 NULL 数据意外静默抹除灾难！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 10 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">10</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[25.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (9.html <- 10.html -> 11.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="9.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">MySQL 表分区对 NULL 值的物理处理机制 (NULL Handling)</span>
+            <a href="11.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="9.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="11.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解表分区对 NULL 值的隐患与处理细节：</span>
+                    “向学员做解构说明：<br/>
+                    1. **RANGE 分区下的 NULL 陷阱**：NULL 被判定为小于任何非 NULL 值，因此必定存放在最低端分区 `p0`。警告学员：定期执行 `ALTER TABLE t DROP PARTITION p0` 擦除老旧历史数据时，会连带把所有 NULL 值的记录一起抹掉！<br/>
+                    2. **LIST 分区下的 NULL 规则**：LIST 分区表要求极为严格，只有在 `VALUES IN (..., NULL)` 中显式列出 NULL，才能插入，否则报 Error 1526；<br/>
+                    3. **HASH 与 KEY 分区下的 NULL**：表达式算出 NULL 直接被强制归零，路由进 `p0` 分区。<br/>
+                    下一个 Slide 11 将讲解表分区的运维与管理指令。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '11.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '9.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

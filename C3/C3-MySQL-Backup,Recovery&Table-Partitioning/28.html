@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 28 - 增量点恢复 (PITR) 标准工程流程 (Point-in-Time Recovery Workflow)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-clock-rotate-left text-cyan-600"></i>
+                <span>Part 04 · Binary Log 物理事件与增量点恢复 (PITR)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                增量点恢复 (Point-in-Time Recovery, PITR) 标准工程流程
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Two-Phase Recovery Formula, 5-Step Disaster Pipeline, `mysqlbinlog` Positioning &amp; Sandbox Replay
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (PITR Principles & KaTeX Formula) vs Right Card (5-Step Disaster Recovery Pipeline & CLI) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: PITR Principles & KaTeX Formula (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-bullseye text-cyan-600"></i>
+                            <span>1. 点恢复 (PITR) 物理原理与双阶段算式</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">PITR Foundations</span>
+                    </div>
+
+                    <!-- KaTeX Two-Phase Recovery Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">增量点恢复 (PITR) 物理构成算式</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{State}_{T_{\text{target}}} = \text{Restore}(\text{Full Baseline}_{T_0}) + \int_{T_0}^{T_{\text{target}}} \text{Replay}(\text{Binlog Events})$$
+                        </div>
+                        <p class="text-[8px] text-slate-300 font-sans leading-tight">
+                            先通过全量基线恢复至时间点 $T_0$，随后重放 $T_0$ 到误删事件前一刻 $T_{\text{target}}$ 的所有二进制日志！
+                        </p>
+                    </div>
+
+                    <!-- PITR Identifier Types Breakdown -->
+                    <div class="space-y-1 text-xs text-slate-700 font-sans mb-1">
+                        <div class="p-1.5 rounded-xl bg-white border border-cyan-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-cyan-950 flex items-center justify-between">
+                                <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-arrow-down-short-wide text-cyan-600"></i>
+                                    ① 基于 Position 位点的精确定位 (Position-based PITR)
+                                </span>
+                                <span class="px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-800 font-mono text-[8px]">100% Exact</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                最推荐生产方式。依靠 <code class="font-mono text-cyan-900 font-bold">--start-position</code> 与 <code class="font-mono text-cyan-900 font-bold">--stop-position</code> 参数精准将坏事件（如 `DROP TABLE`）物理截断排除。
+                            </p>
+                        </div>
+
+                        <div class="p-1.5 rounded-xl bg-white border border-cyan-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-cyan-950 flex items-center justify-between">
+                                <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-calendar-day text-cyan-600"></i>
+                                    ② 基于时间戳的粗粒度定位 (Time-based PITR)
+                                </span>
+                                <span class="px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-800 font-mono text-[8px]">Time Range</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                使用 <code class="font-mono text-cyan-900 font-bold">--start-datetime</code> 与 <code class="font-mono text-cyan-900 font-bold">--stop-datetime</code> 进行时间范围恢复。因并发事务秒内交叉严重，仅适合大致定位。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>法则：定位误删事件的物理 Position 是成功恢复的黄金死穴</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: 5-Step Emergency Disaster Pipeline & CLI Practical (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-truck-medical text-indigo-600"></i>
+                            <span>2. PITR 5 步应急点恢复标准工程链路</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Rescue Pipeline</span>
+                    </div>
+
+                    <!-- 5 Steps Flow Graphic Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 mb-1.5 space-y-1">
+                        <span class="font-bold text-slate-900 block font-mono text-[9px] text-indigo-950">应急急救 5 步流水线</span>
+                        <div class="grid grid-cols-5 gap-1 text-[7.5px] font-mono text-center leading-tight">
+                            <div class="p-1 rounded bg-rose-100 border border-rose-300 text-rose-900 font-bold">
+                                ① 隔离锁盘<br/>断开业务写
+                            </div>
+                            <div class="p-1 rounded bg-amber-100 border border-amber-300 text-amber-900 font-bold">
+                                ② 保持 Binlog<br/>FLUSH LOGS
+                            </div>
+                            <div class="p-1 rounded bg-indigo-100 border border-indigo-300 text-indigo-900 font-bold">
+                                ③ 沙箱还原<br/>全量基线
+                            </div>
+                            <div class="p-1 rounded bg-cyan-100 border border-cyan-300 text-cyan-900 font-bold">
+                                ④ 解析位点<br/>获取 StopPos
+                            </div>
+                            <div class="p-1 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold">
+                                ⑤ 重放切回<br/>流式灌入
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- CLI Command Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mb-1">
+                        <div class="text-cyan-400 font-bold">// mysqlbinlog 解析与极速增量点重放命令</div>
+                        <div class="text-slate-300"># 1. 查找 DROP TABLE 误删语句对应的 Position (例如 10425)</div>
+                        <div class="text-slate-300">shell# <span class="text-indigo-300 font-bold">mysqlbinlog</span> --base64-output=DECODE-ROWS -v <span class="text-emerald-300">binlog.000005</span> | grep -B 5 <span class="text-rose-400 font-bold">"DROP TABLE"</span></div>
+
+                        <div class="text-cyan-400 font-bold pt-1"># 2. 将全量基线位点 (155) 到误删前位点 (10425) 的日志流重放至沙箱</div>
+                        <div class="text-slate-300">shell# <span class="text-indigo-300 font-bold">mysqlbinlog</span> <span class="text-amber-300 font-bold">--start-position=155 --stop-position=10425</span> --database=db1 <span class="text-emerald-300">binlog.000005</span> | \</div>
+                        <div class="pl-4 text-slate-300"><span class="text-emerald-300 font-bold">mysql -u root -p -h sandbox_host db1</span></div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 29 · 基于 GTID (Global Transaction Identifier) 的全局事务点恢复原理</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">PITR 点恢复工程启发 (Point-in-Time Recovery Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        误删数据（如 `DELETE` 未带 `WHERE` 条件）是 DBA 运维的终极梦魇。借助 PITR 点恢复技术，通过找到破坏事件发生前精确的物理二进制日志 Position，并在隔离的临时沙箱库中完成“基线重构 + Binlog 增量点重放”，可以在对线上无感的情况下完美拯救业务数据！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 28 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">28</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[70.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (27.html <- 28.html -> 29.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="27.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">增量点恢复 (PITR) 标准工程流程 (Point-in-Time Recovery Workflow)</span>
+            <a href="29.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="27.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="29.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解 PITR 点恢复原理与 5 步急救流水线：</span>
+                    “向学员做解构说明：<br/>
+                    1. **什么是 PITR**：Point-in-Time Recovery。当发生误删表（`DROP TABLE`）或不带条件的误更新（`UPDATE`）时，PITR 允许我们把数据库精准恢复到灾难发生前的任何一微秒；<br/>
+                    2. **双阶段公式**：$\text{全量基线恢复} + \text{Binlog 增量重放}$。基线来自于我们之前学的全量备份（`mysqldump` 或 XtraBackup）；<br/>
+                    3. **5 步急救流程**：① 隔离防二次破坏 $\to$ ② 执行 `FLUSH LOGS` 保护 Binlog $\to$ ③ 在沙箱机器还原全量基线 $\to$ ④ 用 `mysqlbinlog` 解码找到坏语句前一刻的 `stop-position` $\to$ ⑤ 管道流灌入沙箱并校验切回；<br/>
+                    下一个 Slide 29 将讲解基于 GTID (Global Transaction Identifier) 的点恢复。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '29.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '27.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

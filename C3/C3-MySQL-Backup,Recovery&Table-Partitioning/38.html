@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 38 - 综合案例：TB 级数据库高可用灾备架构 (End-to-End Enterprise DR Architecture)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-rose-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-diagram-project text-indigo-600"></i>
+                <span>Part 04 / Part 05 · 综合案例与高可用灾备架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                综合案例：TB 级数据库高可用灾备架构 (Enterprise DR Architecture)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Multi-Region Active-Passive DR, Multi-Tier Backup Pipeline, Point-In-Time Recovery &amp; RTO/RPO SLA
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Enterprise DR Topology) vs Right Card (Multi-Tier Pipeline & Playbook) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Enterprise DR Topology (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-network-wired text-indigo-600"></i>
+                            <span>1. 跨数据中心 TB 级高可用灾备系统拓扑</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">DR Topology</span>
+                    </div>
+
+                    <!-- DR System Topology Code/Diagram Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 主数据中心 (Data Center A - Active)</div>
+                        <div class="text-slate-300">[ App Clients ] ──► [ Primary Master ] ──<span class="text-emerald-300 font-bold">Semi-Sync</span>──► [ Local Replica ]</div>
+                        <div class="pl-16 text-slate-400">│</div>
+                        <div class="pl-16 text-slate-400">├─► <span class="text-amber-300 font-bold">Backup Agent</span> (XtraBackup/zstd) ──► [ Local SAN ]</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 异地灾备数据中心 (Data Center B - Passive) &amp; 云端归档</div>
+                        <div class="text-slate-300">[ Primary Master ] ──<span class="text-indigo-300 font-bold">Async GTID Stream</span>──► [ Offsite DR Replica (DC-B) ]</div>
+                        <div class="text-slate-300">[ Backup Agent ]  ──<span class="text-teal-300 font-bold">AES-256 / KMS Encrypted Stream</span>──► [ Cloud S3 Glacier Bucket ]</div>
+                    </div>
+
+                    <!-- KaTeX DR SLA Target Equation Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-rose-300 block uppercase tracking-wider">企业级分级灾备 SLA 目标指标</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{SLA}_{\text{DR}} = \begin{cases} \text{RPO} = 0, \quad \text{RTO} < 30\text{s} & (\text{Node Crash}) \\ \text{RPO} = 0, \quad \text{RTO} < 30\text{m} & (\text{Accidental DROP TABLE}) \end{cases}$$
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>法则：半同步复制保障零数据丢失 (RPO=0)，异地备份防物理拉闸灾难</span>
+                    <i class="fa-solid fa-circle-check text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Multi-Tier Pipeline & DR Playbook (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-teal-200 bg-teal-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-teal-200">
+                        <h3 class="text-xs font-mono font-bold text-teal-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-list-check text-teal-600"></i>
+                            <span>2. 3 级分层备份管道与 3 大灾难响应预案 (Playbook)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-teal-100 text-teal-800 font-mono text-[9px] font-bold">DR Playbook</span>
+                    </div>
+
+                    <!-- 3-Tier Backup Pipeline Box -->
+                    <div class="p-2 rounded-xl bg-white border border-teal-100 mb-1 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-teal-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-layer-group text-teal-600"></i>
+                                3 级分层备份管道 (Multi-Tier Pipeline)
+                            </span>
+                            <span class="px-1.5 py-0.2 rounded bg-teal-50 text-teal-800 font-mono text-[8px]">Tier 1–3</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **Tier 1 (实时增量)**：Binlog 7x24 流式拷贝 + 半同步复制（实现 RPO = 0）。</li>
+                            <li>• **Tier 2 (每日全量)**：周日/每日低峰期使用 XtraBackup 进行物理热备并多线程 `zstd` 压缩。</li>
+                            <li>• **Tier 3 (异地归档)**：管道直推异地 S3 桶，AES-256 加密且配置 WORM 锁（防勒索删除）。</li>
+                        </ul>
+                    </div>
+
+                    <!-- 3 Disaster Response Playbooks -->
+                    <div class="p-2 rounded-xl bg-white border border-teal-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-teal-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-shield-cat text-teal-600"></i>
+                                灾难响应应急预案 (Playbook)
+                            </span>
+                            <span class="px-1.5 py-0.2 rounded bg-teal-50 text-teal-800 font-mono text-[8px]">Automated Failover</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **场景 A (主库磁盘坏道)**：Orchestrator 自动将从库升主，应用 VIP 漂移 (RTO &lt; 30s)。</li>
+                            <li>• **场景 B (误删表 `DROP TABLE`)**：触发沙箱 6 步 PITR 增量点重放单表切回 (RTO &lt; 30m)。</li>
+                            <li>• **场景 C (机房级断电)**：切换至异地 DC-B 灾备节点 (RTO &lt; 5m)。</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-teal-200 text-[9.5px] font-mono text-teal-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 39 · 第三单元 第 3 讲全讲总结与架构图谱复盘</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-indigo-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-indigo-900">企业级灾备综合架构启发 (End-to-End Enterprise DR Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        真正的企业级灾备体系必须在“半同步复制高可用”、“物理/逻辑全量基线”、“Binlog 实时流式归档”、“KMS 物理加密”与“沙箱常态化演练”之间建立自动化闭环。只有将技术工具与演练预案绑定，才能在面对任何物理致命灾难时临危不乱！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-indigo-200 text-indigo-800 font-bold">Slide 38 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">38</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[95.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (37.html <- 38.html -> 39.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="37.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">综合案例：TB 级高可用灾备架构 (Enterprise DR Architecture)</span>
+            <a href="39.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="37.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="39.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员贯通 TB 级数据库高可用灾备综合拓扑：</span>
+                    “向学员做解构说明：本页 Slide 为大家搭建了完整的企业级 TB 数据高可用灾备与分层防护拓扑：<br/>
+                    1. **多数据中心架构**：主数据中心（DC-A）使用半同步复制保证本地高可用（RPO=0），同时通过异步 GTID 管道实时推送给异地数据中心（DC-B）作为容灾节点；<br/>
+                    2. **3 级备份管道**：Tier 1 实时 Binlog + Tier 2 每日物理/逻辑全量（zstd 压缩）+ Tier 3 AES-256 加密抛送云 S3 桶；<br/>
+                    3. **应急预案 (Playbook)**：区分硬件宕机（主从漂移）、误删表（沙箱 PITR）、机房断电（异地切库）三类场景；<br/>
+                    下一个 Slide 39 将带大家进入 **Part 05：全讲总结与 3 大物理架构思考题**。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '39.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '37.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

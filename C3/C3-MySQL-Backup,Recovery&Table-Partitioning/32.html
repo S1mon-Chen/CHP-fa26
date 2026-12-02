@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 32 - 多 Binlog 文件重放断流陷阱与单连接管线 (Multi-Binlog Single Connection Hazard)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rose-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rose-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rose-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                <span>Part 04 · Binary Log 物理事件与增量点恢复 (PITR)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                多 Binlog 重放断流陷阱与单连接恢复原则 (Multi-Binlog Single Connection Hazard)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Session State Loss, Temporary Table Auto-Destruction, Single Pipeline Streaming &amp; Unified SQL Aggregation
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Multi-Session Hazards) vs Right Card (Single Connection Pipeline & CLI Solutions) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Multi-Session Hazards Breakdown (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-rose-200 bg-rose-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-rose-200">
+                        <h3 class="text-xs font-mono font-bold text-rose-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-bug text-rose-600"></i>
+                            <span>1. 逐文件独立连接重放的三重物理致命死穴</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-mono text-[9px] font-bold">Multi-Session Danger</span>
+                    </div>
+
+                    <!-- KaTeX Multi-Session Hazard Equation Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-rose-300 block uppercase tracking-wider">多连接独立重放故障崩溃等式</span>
+                        <div class="text-xs font-mono text-rose-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{Multi-Session Replay} \implies \text{Session Variables Lost} + \text{Temp Tables Dropped} \implies \text{Replay Crash}$$
+                        </div>
+                        <p class="text-[8px] text-slate-300 font-sans leading-tight">
+                            若逐个执行 <code class="font-mono text-amber-300">mysqlbinlog logX | mysql</code>，客户端每次断开都会重置会话上下文，导致严重重放故障！
+                        </p>
+                    </div>
+
+                    <!-- 3 Fatal Hazards Breakdown -->
+                    <div class="space-y-1 text-xs text-slate-700 font-sans mb-1">
+                        <div class="p-1.5 rounded-xl bg-white border border-rose-200 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-rose-950 flex items-center justify-between">
+                                <span class="text-rose-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-trash-can text-rose-600"></i>
+                                    ① 临时表 (`TEMPORARY TABLE`) 跨文件连接关闭自动销毁
+                                </span>
+                                <span class="px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 font-mono text-[8px]">Temp Table Dropped</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                若 `binlog.000001` 中创建了临时表，断开连接时该临时表会在内存中被自动物理销毁！后续 `binlog.000002` 尝试读写该临时表时，直接抛出 <code class="font-mono text-rose-900 font-bold">Table '...' doesn't exist</code> 并中断重放！
+                            </p>
+                        </div>
+
+                        <div class="p-1.5 rounded-xl bg-white border border-rose-200 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-rose-950 flex items-center justify-between">
+                                <span class="text-rose-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-sliders text-rose-600"></i>
+                                    ② 会话上下文变量 (`SET @var`, `SQL_MODE`, `FOREIGN_KEY_CHECKS`) 丢包
+                                </span>
+                                <span class="px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 font-mono text-[8px]">Session Var Loss</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                日志开头声明的临时会话变量（如禁用外键检查 `FOREIGN_KEY_CHECKS=0` 或字符集定义）在连接断开后全部重置为系统默认值，导致后续 SQL 外键冲突或乱码报错崩溃！
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-rose-200 text-[9.5px] font-mono text-rose-800 flex items-center justify-between">
+                    <span>法则：跨文件事务与会话状态不可割裂，必须建立单管道物理流</span>
+                    <i class="fa-solid fa-circle-check text-rose-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Single Connection Pipeline & CLI Solutions (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-emerald-200 bg-emerald-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-emerald-200">
+                        <h3 class="text-xs font-mono font-bold text-emerald-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-link text-emerald-600"></i>
+                            <span>2. 单连接管道 (Single Pipeline Stream) 解法与 CLI 实战</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[9px] font-bold">Single Pipeline Rule</span>
+                    </div>
+
+                    <!-- KaTeX Single Pipeline Stream Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-emerald-300 block uppercase tracking-wider">单连接流式重放物理安全算式</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{Replay Stream} = \text{Pipeline}(\text{Binlog}_1 + \text{Binlog}_2 + \dots + \text{Binlog}_N) \longrightarrow \mathbf{1} \times \text{Session}$$
+                        </div>
+                        <p class="text-[8px] text-slate-300 font-sans leading-tight">
+                            将所有二进制日志文件一次性传给单个 `mysqlbinlog` 命令，建立贯穿始终的**单一数据库连接管道**！
+                        </p>
+                    </div>
+
+                    <!-- CLI Command Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-rose-400 font-bold">// ❌ 错误示范：逐文件多连接独立重放 (丢失 Session 变量与临时表，触发重放中断)</div>
+                        <div class="text-slate-400">shell# mysqlbinlog binlog.000001 | mysql -u root -p db1</div>
+                        <div class="text-slate-400">shell# mysqlbinlog binlog.000002 | mysql -u root -p db1 <span class="text-rose-400 font-bold">// ERROR 1146: Table doesn't exist</span></div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// ✅ 正确示范 1：多文件合并单管道一次性重放 (推荐)</div>
+                        <div class="text-slate-300">shell# <span class="text-indigo-300 font-bold">mysqlbinlog</span> --skip-gtids --start-position=155 --stop-position=10425 \</div>
+                        <div class="pl-4 text-emerald-300 font-bold">binlog.000001 binlog.000002 binlog.000003 | \</div>
+                        <div class="pl-4 text-slate-300"><span class="text-indigo-300 font-bold">mysql -h sandbox_host -u root -p db1</span></div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// ✅ 正确示范 2：将所有 binlog 统一解码合并输出为单一物理 .sql 文件再重放</div>
+                        <div class="text-slate-300">shell# <span class="text-indigo-300 font-bold">mysqlbinlog</span> --skip-gtids <span class="text-emerald-300 font-bold">binlog.000001 binlog.000002 binlog.000003</span> &gt; <span class="text-amber-300 font-bold">combined.sql</span></div>
+                        <div class="text-slate-300">shell# <span class="text-indigo-300 font-bold">mysql -h sandbox_host -u root -p db1 &lt; combined.sql</span></div>
+                    </div>
+
+                    <!-- Single Session Integrity Guarantee Box -->
+                    <div class="p-2 rounded-xl bg-white border border-emerald-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-emerald-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-shield-halved text-emerald-600"></i>
+                                单连接重放的三大物理保证
+                            </span>
+                            <span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 font-mono text-[8px]">Single Session Integrity</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **临时表生命周期完整**：从 `CREATE TEMPORARY TABLE` 到最后删除全流程在同一 Session 中保持存活。</li>
+                            <li>• **会话上下文连续**：用户变量、字符集 (`utf8mb4`) 与系统模式标志在整个重放生命周期保持生效。</li>
+                            <li>• **跨文件事务锁连贯**：防止由于连接频繁重连触发的中间状态提交与锁重置风险。</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-emerald-200 text-[9.5px] font-mono text-emerald-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 33 · 误删表（`DROP TABLE`）物理灾难与完整的沙箱救援演炼</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-rose-200 bg-rose-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-rose-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-rose-900">多 Binlog 重放物理陷阱工程启发 (Multi-Binlog Single Connection Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        PITR 点恢复不仅关乎位点计算，更关乎会话物理上下文的保全。绝对禁止逐个日志文件多次调用 `mysql` 客户端，必须牢记“多 Binlog 文件单 `mysqlbinlog` 命令组合”或“先合并生成单一 SQL 文件”的红线法则，确保重放会话上下文物理连续！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-rose-200 text-rose-800 font-bold">Slide 32 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">32</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[80.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (31.html <- 32.html -> 33.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="31.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">多 Binlog 重放断流陷阱与单连接恢复原则</span>
+            <a href="33.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="31.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="33.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rose-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rose-50 border border-rose-200">
+                    <span class="font-bold text-rose-900 block mb-1">🎯 引导学员透视多 Binlog 文件独立重放的物理隐患：</span>
+                    “向学员做解构说明：<br/>
+                    1. **致命死穴：临时表与会话变量丢包**：如果在恢复跨越多个 binlog 文件（如 000001 到 000003）的数据时，单独对每个文件执行 `mysqlbinlog 000001 | mysql` 和 `mysqlbinlog 000002 | mysql`，每次客户端关闭连接时，上一个连接中创建的 `TEMPORARY TABLE` 会被自动销毁，且定义的 `SET @var`、`FOREIGN_KEY_CHECKS=0` 会话变量会全部丢失！<br/>
+                    2. **导致后果**：后续文件执行时，会报 `Table '...' doesn't exist` 报错，或因外键检查恢复而报错中断；<br/>
+                    3. **黄金解法**：必须将所有 binlog 文件拼接写在同一条 `mysqlbinlog` 命令里 (`mysqlbinlog 000001 000002 000003 | mysql`)，或者先解码合并成一个物理 `.sql` 文件再重放，确保整个恢复过程处于单一连接会话（Single Session Connection）中！<br/>
+                    下一个 Slide 33 将演练完整的误删表（`DROP TABLE`）沙箱急救全流程。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '33.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '31.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

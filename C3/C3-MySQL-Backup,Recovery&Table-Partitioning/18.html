@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 18 - 现代多线程并行转储工具：MySQL Shell Dump &amp; Load (Parallel Backup)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 3 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-teal-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-terminal text-indigo-600"></i>
+                <span>Part 03 · 逻辑备份实战与现代工具</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                现代多线程并行转储与加载：MySQL Shell Dump &amp; Load Utilities
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                `util.dumpInstance`, `util.loadDump`, Multi-Thread Chunking, zstd Compression &amp; Deferred Index Building
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Parallel Dump Architecture) vs Right Card (JS/Python Shell Commands & Deferred Indexes) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: MySQL Shell Parallel Dump Mechanics (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-bolt text-indigo-600"></i>
+                            <span>1. 突破单线程瓶颈：MySQL Shell 并行分块引擎原理</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Parallel Architecture</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        传统 `mysqldump` 受限于单线程管道与单文件导出，在几百 GB 数据库上极为缓慢。MySQL Shell (<code class="font-mono text-indigo-900 font-bold">mysqlsh</code>) 提供了突破性的 **Dump &amp; Load 并行工具**：
+                    </p>
+
+                    <!-- KaTeX Throughput Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[8.5px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">多线程并行吞吐物理加速公式</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$T_{\text{Dump}} \approx \frac{\text{Data Size}}{N_{\text{Threads}} \times \text{Bandwidth}} \quad \implies \quad \text{10x – 30x Speedup vs. mysqldump}$$
+                        </div>
+                        <p class="text-[8px] text-slate-300 font-sans leading-tight">
+                            自动将大表按主键/索引离散切割为多个 **Chunk 物理分块文件**，多线程并发刷盘或流式传输！
+                        </p>
+                    </div>
+
+                    <!-- Core Features Grid -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-indigo-950 flex items-center justify-between">
+                                <span class="text-indigo-900 font-bold">① 多线程表/Chunk 级并发切片 (Multi-threading)</span>
+                                <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Chunking</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                                按表数据量与主键范围自动切分为多个 Chunk 文件（如 64MB/Chunk），由配置的 N 个工作线程并行抽离。
+                            </p>
+                        </div>
+
+                        <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block font-mono text-indigo-950 flex items-center justify-between">
+                                <span class="text-indigo-900 font-bold">② 高比率 zstd 物理实时压缩与云流式上传</span>
+                                <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">zstd / S3 / OCI</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                                集成极速 `zstd` 算法，显著降低转储体积；原生支持直接向对象存储（AWS S3 / Oracle OCI Object Storage）流式抛送。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>法则：百 GB 级海量数据库生产灾备与归档首选 MySQL Shell Dump &amp; Load</span>
+                    <i class="fa-solid fa-circle-check text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: MySQL Shell JS Commands & Deferred Index Load (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-teal-200 bg-teal-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-teal-200">
+                        <h3 class="text-xs font-mono font-bold text-teal-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-code text-teal-600"></i>
+                            <span>2. `util.dumpInstance` 与 `util.loadDump` 实战指令</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-teal-100 text-teal-800 font-mono text-[9px] font-bold">Shell API Commands</span>
+                    </div>
+
+                    <!-- MySQL Shell Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. MySQL Shell (JavaScript Mode) 16 线程全库转储</div>
+                        <div class="text-slate-300">mysql-js&gt; <span class="text-indigo-300 font-bold">util.dumpInstance</span>(<span class="text-emerald-300">"/backup/shell_dump"</span>, {</div>
+                        <div class="pl-4 text-slate-300">threads: <span class="text-amber-300 font-bold">16</span>,</div>
+                        <div class="pl-4 text-slate-300">chunkSizeBytes: <span class="text-emerald-300">"64M"</span>,</div>
+                        <div class="pl-4 text-slate-300">compression: <span class="text-emerald-300">"zstd"</span>,</div>
+                        <div class="pl-4 text-slate-300">showProgress: <span class="text-indigo-300 font-bold">true</span></div>
+                        <div class="text-slate-300">});</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 多线程并行快速装载 (支持延迟建索引加速)</div>
+                        <div class="text-slate-300">mysql-js&gt; <span class="text-indigo-300 font-bold">util.loadDump</span>(<span class="text-emerald-300">"/backup/shell_dump"</span>, {</div>
+                        <div class="pl-4 text-slate-300">threads: <span class="text-amber-300 font-bold">16</span>,</div>
+                        <div class="pl-4 text-slate-300"><span class="text-amber-300 font-bold">deferTableIndexes: "all"</span>, <span class="text-slate-500">// 先导数据，最后建 B+Tree 索引!</span></div>
+                        <div class="pl-4 text-slate-300">loadData: <span class="text-indigo-300 font-bold">true</span></div>
+                        <div class="text-slate-300">});</div>
+                    </div>
+
+                    <!-- Deferred Indexes Optimization Box -->
+                    <div class="p-2 rounded-xl bg-white border border-teal-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-teal-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-wrench text-teal-600"></i>
+                                `deferTableIndexes: "all"` 延迟建索引极速恢复原理
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 font-mono text-[8.5px]">Index Deferral</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            如果边导入边维护 B+Tree 索引，每一次写入都会触发索引树下钻、锁竞争与页分裂。配置该选项后，数据装载阶段**仅写入纯裸表**，最后再一次性多线程扫描构建全量 B+Tree，恢复总耗时缩短 50% 以上！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-teal-200 text-[9.5px] font-mono text-teal-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 19 · 经典逻辑导出工具实战：`mysqldump` 参数与零锁 MVCC 转储</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-indigo-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-indigo-900">现代并行转储工程启发 (MySQL Shell Dump &amp; Load Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        MySQL Shell 的 `util.dumpInstance` 与 `util.loadDump` 代表了现代化数据库逻辑灾备的演进方向。借助并发分块 Chunking、zstd 压缩与“先载数据后延时建索引”策略，大库转储恢复不再是漫长的停机噩梦！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-indigo-200 text-indigo-800 font-bold">Slide 18 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">18</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[45.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (17.html <- 18.html -> 19.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="17.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">现代多线程并行转储与加载：MySQL Shell Dump &amp; Load</span>
+            <a href="19.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="17.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="19.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 开启 Part 03：引导学员掌握 MySQL Shell 多线程转储：</span>
+                    “向学员做解构说明：欢迎进入 Part 03 逻辑备份实战与工具！<br/>
+                    1. **传统 mysqldump 痛点**：单线程读写、速度慢，导出 TB 级数据要数个小时；<br/>
+                    2. **MySQL Shell 工具箱**：官方推出的 `mysqlsh` 中包含了 `util.dumpInstance` 和 `util.loadDump` 工具；<br/>
+                    3. **核心物理优势**：自动按主键将大表切成 64MB 的 Chunk 文件，16 线程同时导出；支持 zstd 高压缩比；而且支持直接流式上传至 S3/OCI 对象存储；<br/>
+                    4. **延迟建索引技术**：在 `util.loadDump` 时加上 `deferTableIndexes: "all"`，恢复时会先导纯裸数据，最后再多线程批量建 B+Tree 索引，大幅拉低 RTO！<br/>
+                    下一个 Slide 19 将讲解经典的 `mysqldump` 工具及其 `--single-transaction` 参数。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '19.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '17.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
