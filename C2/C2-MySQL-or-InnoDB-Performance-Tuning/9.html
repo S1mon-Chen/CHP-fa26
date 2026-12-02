@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 09 - 前缀索引物理优化 (Prefix Indexes &amp; Column Prefix Optimization)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-scissors text-cyan-600"></i>
+                <span>Part 01 · 数据库性能调优总览与 B+Tree 索引物理设计</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                前缀索引物理优化与 `col_name(N)` 字节限制 (Prefix Indexes)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Column Prefix Indexing, Selectivity Calculation, Row Format Byte Limits &amp; Covering Index Pitfalls
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Mechanics & Limits) vs Right Card (Selectivity & Trade-offs) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Mechanics & Byte Limits (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-font text-cyan-600"></i>
+                            <span>1. 前缀索引语法与物理字节限制 (Prefix Length Limits)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">col_name(N)</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        当对长字符串（如 <code class="font-mono text-cyan-900 font-bold">VARCHAR(255)</code>、<code class="font-mono text-cyan-900 font-bold">TEXT</code>、<code class="font-mono text-cyan-900 font-bold">BLOB</code>）建立完整索引时，庞大的 Key 尺寸会挤爆 16KB 页，剧减 B+Tree 扇出率。通过指定前缀长度 $N$，仅截取前 $N$ 个字符构建索引。
+                    </p>
+
+                    <!-- SQL DDL Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. BLOB / TEXT 列强制要求必须指定前缀长度 N</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> logs (</div>
+                        <div class="pl-2 text-slate-300">id <span class="text-purple-300 font-bold">BIGINT PRIMARY KEY</span>,</div>
+                        <div class="pl-2 text-slate-300">message <span class="text-purple-300 font-bold">TEXT NOT NULL</span>,</div>
+                        <div class="pl-2 text-emerald-300 font-bold">INDEX idx_msg_prefix (message(10)) <span class="text-slate-500">// 仅截取前 10 个字符</span></div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. VARCHAR 列前缀索引优化</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">ALTER TABLE</span> users <span class="text-indigo-300 font-bold">ADD INDEX</span> idx_email (email(<span class="text-amber-300 font-bold">12</span>));</div>
+                    </div>
+
+                    <!-- Row Format Limits Table -->
+                    <div class="overflow-x-auto rounded-xl border border-cyan-100 bg-white mb-1">
+                        <table class="w-full text-left border-collapse font-sans text-[8.5px]">
+                            <thead>
+                                <tr class="border-b border-cyan-100 bg-slate-50 font-mono text-[8px] text-slate-700">
+                                    <th class="py-1 px-2 font-bold text-cyan-900">InnoDB 行格式 (Row Format)</th>
+                                    <th class="py-1 px-2 font-bold text-slate-800">前缀索引物理字节上限 (Max Prefix Bytes)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 leading-tight">
+                                <tr>
+                                    <td class="py-1 px-2 font-mono text-slate-800">`REDUNDANT` / `COMPACT`</td>
+                                    <td class="py-1 px-2 font-mono font-bold text-amber-700">767 Bytes (191 字符 @ utf8mb4)</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-2 font-mono text-slate-800 font-bold">`DYNAMIC` / `COMPRESSED` (MySQL 8.0 默认)</td>
+                                    <td class="py-1 px-2 font-mono font-bold text-emerald-700">3072 Bytes (768 字符 @ utf8mb4)</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-2 font-mono text-slate-800">MyISAM</td>
+                                    <td class="py-1 px-2 font-mono text-slate-600">1000 Bytes</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>规则：字符集字节数换算，如 `utf8mb4` 单字符最多占 4 字节，指定前缀需防溢出</span>
+                    <i class="fa-solid fa-ruler-combined text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Selectivity Calculation & Engineering Pitfalls (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-calculator text-indigo-600"></i>
+                            <span>2. 区分度 (Selectivity) 算法与工程限制缺陷</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Selectivity Math</span>
+                    </div>
+
+                    <!-- KaTeX Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[9px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">前缀区分度计算公式</span>
+                        <div class="text-xs md:text-sm font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{Selectivity}(N) = \frac{\text{COUNT(DISTINCT LEFT(col\_name, N))}}{\text{COUNT(*)}}$$
+                        </div>
+                        <p class="text-[8.5px] text-slate-300 font-sans leading-tight">
+                            不断增加前缀长度 $N$，直至区分度趋近于全列完整区分度（理想值 $\approx 0.99$）。取达到最高区分度的**最小 $N$ 值**。
+                        </p>
+                    </div>
+
+                    <!-- Selectivity SQL Test Code Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-1 border border-slate-800 overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// SQL 探测最佳前缀长度 N 的实战查询</div>
+                        <div class="text-slate-300">
+                            <span class="text-indigo-300 font-bold">SELECT</span> 
+                            COUNT(DISTINCT LEFT(email, 5))/COUNT(*) <span class="text-slate-500">AS sel5</span>,
+                            COUNT(DISTINCT LEFT(email, 8))/COUNT(*) <span class="text-slate-500">AS sel8</span>,
+                            COUNT(DISTINCT LEFT(email, 12))/COUNT(*) <span class="text-slate-500">AS sel12</span>,
+                            COUNT(DISTINCT email)/COUNT(*) <span class="text-slate-500">AS full_sel</span>
+                            <span class="text-indigo-300 font-bold">FROM</span> users;
+                        </div>
+                    </div>
+
+                    <!-- Critical Limitation Box -->
+                    <div class="p-2 rounded-xl bg-white border border-rose-200 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-rose-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-ban text-rose-600"></i>
+                                前缀索引物理限制与死穴 (Critical Pitfalls)
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">No Covering Index</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **覆盖索引 (Covering Index) 完全失效**：前缀索引树中仅存截断文本，MySQL **无法直接从中提取完整列值**，必须被迫强制“回表”校验！</li>
+                            <li>• **无法用于排序与分组**：索引树仅按前缀 $N$ 字节排序，无法用于 <code class="font-mono text-rose-900 font-bold">ORDER BY col_name</code> 或 <code class="font-mono text-rose-900 font-bold">GROUP BY</code> 的索引排序优化。</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 10 · MySQL 8.0 降序索引 (Descending Indexes) 物理扫描优化</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">前缀索引工程启发 (Prefix Index Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        前缀索引是用“丧失覆盖索引能力和排序能力”为代价，换取“极小的 B+Tree 索引树体积与更高的扇出率”。在设计前缀索引时，一定要通过 SQL 计算区分度，切忌凭空拍脑门指定 $N$ 值！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 9 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">09</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[22.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (8.html <- 9.html -> 10.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="8.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">前缀索引物理优化 (Prefix Indexes)</span>
+            <a href="10.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="8.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="10.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员透视前缀索引的选择与缺陷：</span>
+                    “向学员做解构说明：<br/>
+                    1. **为什么要建前缀索引**：如果 `email` 或者 `url` 列特别长，给全列加索引，单条 Key 就几十字节，16KB 节点页存不下几个 Key，树直接变高，浪费大量内存；<br/>
+                    2. **如何选择前缀长度 $N$**：通过 SQL 计算区分度 $Selectivity = \frac{\text{COUNT(DISTINCT LEFT(col, N))}}{\text{COUNT(*)}}$，找到区分度达到 99% 的最小 $N$；<br/>
+                    3. **致命死穴**：千万注意，前缀索引树里只存了截断的 $N$ 个字符。因此它**绝对无法用于覆盖索引（Using index）**，也**无法用于 `ORDER BY` 排序**！下一个 Slide 10 将探讨 MySQL 8.0 的降序索引实现。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '10.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '8.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

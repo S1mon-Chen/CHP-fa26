@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 03 - MySQL 调优金字塔 (MySQL Performance Optimization Overview)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-pyramid text-cyan-600"></i>
+                <span>Part 01 · 数据库性能调优总览与 B+Tree 索引物理设计</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                MySQL 调优金字塔与物理硬件瓶颈 (Optimization Pyramid)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                4-Tier Performance Hierarchy, System Bottlenecks &amp; Cross-Platform Portability
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Optimization Pyramid) vs Right Card (Hardware Bottlenecks) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Optimization Pyramid (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-layer-group text-cyan-600"></i>
+                            <span>1. 数据库调优金字塔 (Optimization Pyramid)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">4-Tier Hierarchy</span>
+                    </div>
+
+                    <!-- Pyramid Visualization -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans">
+                        <!-- Layer 1 -->
+                        <div class="p-2 rounded-xl bg-cyan-900 text-white border border-cyan-800 soft-shadow">
+                            <div class="flex items-center justify-between font-mono font-bold text-[11px] text-cyan-200">
+                                <span>层级 1：业务架构与数据建模</span>
+                                <span class="px-1.5 py-0.2 rounded bg-cyan-700 text-white text-[9px]">影响度 ~60%</span>
+                            </div>
+                            <p class="text-[9.5px] text-cyan-100 mt-0.5 leading-tight">
+                                表结构设计、字段数据类型紧凑化、范式与反范式权衡、拆表分库（Sharding）。设计缺陷无法靠硬件弥补！
+                            </p>
+                        </div>
+
+                        <!-- Layer 2 -->
+                        <div class="p-2 rounded-xl bg-teal-800 text-white border border-teal-700 soft-shadow">
+                            <div class="flex items-center justify-between font-mono font-bold text-[11px] text-teal-200">
+                                <span>层级 2：SQL 语句与索引设计</span>
+                                <span class="px-1.5 py-0.2 rounded bg-teal-600 text-white text-[9px]">影响度 ~25%</span>
+                            </div>
+                            <p class="text-[9.5px] text-teal-100 mt-0.5 leading-tight">
+                                B+Tree 索引精确命中、最左前缀匹配、覆盖索引（零回表）、避免全表扫描与低效 Join。
+                            </p>
+                        </div>
+
+                        <!-- Layer 3 -->
+                        <div class="p-2 rounded-xl bg-indigo-800 text-white border border-indigo-700 soft-shadow">
+                            <div class="flex items-center justify-between font-mono font-bold text-[11px] text-indigo-200">
+                                <span>层级 3：内存与存储引擎参数</span>
+                                <span class="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[9px]">影响度 ~10%</span>
+                            </div>
+                            <p class="text-[9.5px] text-indigo-100 mt-0.5 leading-tight">
+                                Buffer Pool 尺寸配比、Page Cleaner 多线程刷脏水位线、`innodb_flush_method` 刷盘参数。
+                            </p>
+                        </div>
+
+                        <!-- Layer 4 -->
+                        <div class="p-2 rounded-xl bg-slate-800 text-white border border-slate-700 soft-shadow">
+                            <div class="flex items-center justify-between font-mono font-bold text-[11px] text-slate-300">
+                                <span>层级 4：物理硬件与操作系统</span>
+                                <span class="px-1.5 py-0.2 rounded bg-slate-600 text-white text-[9px]">影响度 ~5%</span>
+                            </div>
+                            <p class="text-[9.5px] text-slate-300 mt-0.5 leading-tight">
+                                NVMe SSD 替代机械盘、NUMA 架构绑核、内存通道带宽扩展、操作系统文件描述符限制。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>法则：越靠金字塔顶层，调优投资回报率（ROI）越高</span>
+                    <i class="fa-solid fa-chart-line text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Hardware Bottlenecks (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-server text-cyan-600"></i>
+                            <span>2. 四类物理硬件瓶颈 (Hardware Bottlenecks)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">System Constraints</span>
+                    </div>
+
+                    <!-- 4 Bottlenecks Grid -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-sans">
+                        <!-- Bottleneck 1 -->
+                        <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1">
+                            <span class="font-bold text-slate-900 flex items-center gap-1.5 text-[11px]">
+                                <i class="fa-solid fa-hard-drive text-cyan-600"></i>
+                                <span>① 磁盘寻道 (Disk Seeks)</span>
+                            </span>
+                            <p class="text-[9.5px] text-slate-600 leading-tight">
+                                机械盘磁头随机物理寻道极其昂贵（~10ms/次）。无索引查询引发的磁盘随机读是响应拉长的主因。
+                            </p>
+                        </div>
+
+                        <!-- Bottleneck 2 -->
+                        <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1">
+                            <span class="font-bold text-slate-900 flex items-center gap-1.5 text-[11px]">
+                                <i class="fa-solid fa-microchip text-teal-600"></i>
+                                <span>② CPU 周期 (CPU Cycles)</span>
+                            </span>
+                            <p class="text-[9.5px] text-slate-600 leading-tight">
+                                当 CPU 使用率低于 70% 时，系统通常瓶颈在 I/O；若突破 90%，多由复杂 Hash Join、排序（filesort）或全表扫描引起。
+                            </p>
+                        </div>
+
+                        <!-- Bottleneck 3 -->
+                        <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1">
+                            <span class="font-bold text-slate-900 flex items-center gap-1.5 text-[11px]">
+                                <i class="fa-solid fa-memory text-indigo-600"></i>
+                                <span>③ 内存带宽 (Memory Bandwidth)</span>
+                            </span>
+                            <p class="text-[9.5px] text-slate-600 leading-tight">
+                                Buffer Pool 页面频繁换入换出（Eviction）。内存命中率下降会导致 CPU 处于无谓的内存等待状态。
+                            </p>
+                        </div>
+
+                        <!-- Bottleneck 4 -->
+                        <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1">
+                            <span class="font-bold text-slate-900 flex items-center gap-1.5 text-[11px]">
+                                <i class="fa-solid fa-network-wired text-purple-600"></i>
+                                <span>④ 网络吞吐 (Network I/O)</span>
+                            </span>
+                            <p class="text-[9.5px] text-slate-600 leading-tight">
+                                未加 `LIMIT` 的超大结果集跨网传输，引发应用层网卡打爆及连接池排队卡顿。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Portability Syntax Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1 mt-2 border border-slate-800">
+                        <span class="text-cyan-300 font-bold block">// MySQL 专有 SQL 扩展兼容写法 (Comment Delimiters)</span>
+                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 text-teal-300">
+                            SELECT <span class="text-amber-300">/*! STRAIGHT_JOIN */</span> * FROM t1, t2 WHERE t1.id = t2.id;
+                        </div>
+                        <p class="text-slate-400 text-[8px]">
+                            其他标准 SQL 数据库（如 PostgreSQL/Oracle）会将 `/*! ... */` 识别为普通注释，保障了代码可移植性。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 04 · B+Tree 物理页结构与磁盘寻道成本分析</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">数据库调优工程视角 (Database Tuning Perspective)</h4>
+                    <p class="text-xs text-slate-700">
+                        盲目增加物理硬件硬件成本极高且效果递减。真正的性能调优应当从金字塔顶端的**数据架构设计**与**B+Tree 索引物理布局**入手，用极低的成本解决 85% 以上的慢查询隐患！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 3 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">03</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[7.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (2.html <- 3.html -> 4.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="2.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">MySQL 调优金字塔 (Optimization Pyramid)</span>
+            <a href="4.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="2.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="4.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解数据库调优的层次结构：</span>
+                    “向学员做解构说明：调优金字塔展示了影响力的递减规律。很多新手遇到慢 SQL 第一反应是升 CPU 或加内存，但这只能带来边际效益。真正的调优，85% 的效果来自架构设计、表字段选择与 B+Tree 索引设计。<br/>
+                    右侧展示了四类硬件瓶颈，帮助学员学会用 Linux `top`、`iostat` 工具识别系统到底是 CPU Bound 还是 I/O Bound。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '4.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '2.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

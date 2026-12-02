@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <!-- STREAMING_CHUNK:Configuring metadata, Tailwind CSS and KaTeX engine... -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 30 - 事务管理与长事务物理危害 (Transaction Management &amp; Long-Running Transaction Hazards)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- STREAMING_CHUNK:Rendering header bar controls... -->
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- STREAMING_CHUNK:Building title block and slide headers... -->
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-clock-rotate-left text-cyan-600"></i>
+                <span>Part 04 · 事务性能、海量数据 Bulk 导入与 Disk I/O 调优</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                事务边界管理与长事务 4 大物理灾难 (Long-Running Transaction Hazards)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                `AUTOCOMMIT` Control, Undo Tablespace Bloat, Long MVCC Version Chains &amp; MDL Lock Wait Queue Crash
+            </p>
+        </div>
+
+        <!-- STREAMING_CHUNK:Structuring layout grid for transaction demarcation and 4 long transaction hazards... -->
+        <!-- Content Grid: Left Card (Transaction Boundary Control) vs Right Card (4 Long Transaction Hazards) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Transaction Demarcation & AUTOCOMMIT (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-code-commit text-cyan-600"></i>
+                            <span>1. 事务边界控制：`AUTOCOMMIT` 模式与显式事务</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Boundary Control</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        **`AUTOCOMMIT=1` 默认陷阱**：在单 SQL 自动提交模式下，高频写 DML 每次都会触发一次独立的日志刷盘 (`fsync`)，大幅拉低物理 QPS；但如果盲目将多个无关的耗时写操作打包成一个巨型长事务，则会引发更严重的系统级灾难。
+                    </p>
+
+                    <!-- SQL Transaction Boundary Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 显式控制长短适中的事务边界</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">START TRANSACTION</span>;</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">UPDATE</span> account <span class="text-indigo-300 font-bold">SET</span> balance = balance - <span class="text-amber-300">100</span> <span class="text-indigo-300 font-bold">WHERE</span> user_id = <span class="text-emerald-300">1001</span>;</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">UPDATE</span> account <span class="text-indigo-300 font-bold">SET</span> balance = balance + <span class="text-amber-300">100</span> <span class="text-indigo-300 font-bold">WHERE</span> user_id = <span class="text-emerald-300">1002</span>;</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">COMMIT</span>; <span class="text-slate-500">// 提交后立刻释放行锁与 ReadView!</span></div>
+
+                        <div class="p-1.5 rounded bg-slate-950 border border-indigo-800 text-indigo-300 text-[8px] space-y-0.5 mt-1">
+                            <span class="text-emerald-400 font-bold">监控线上运行中的长事务指令：</span>
+                            <div><span class="text-indigo-300 font-bold">SELECT</span> * <span class="text-indigo-300 font-bold">FROM</span> information_schema.<span class="text-emerald-300">innodb_trx</span></div>
+                            <div><span class="text-indigo-300 font-bold">WHERE</span> TIME_TO_SEC(TIMEDIFF(NOW(), trx_started)) &gt; <span class="text-amber-300">30</span>;</div>
+                        </div>
+                    </div>
+
+                    <!-- Long Transaction Diagnostics Box -->
+                    <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-wrench text-cyan-600"></i>
+                                长事务防范黄金法则
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 font-mono text-[8.5px]">Keep It Short</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            **严禁将耗时 RPC 远程调用、HTTP 请求或大文件 I/O 放在 `@Transactional` 事务块内部**！网络延迟或第三方抖动会将原本几毫秒的事务拉长至数十秒，引发致命连锁卡顿。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>规则：事务块内部只做极速 DB 读写，耗时 RPC 必须剥离到事务之外</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: 4 Major Physical Hazards of Long Transactions (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-rose-200 bg-rose-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-rose-200">
+                        <h3 class="text-xs font-mono font-bold text-rose-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                            <span>2. 长事务 4 大系统级物理灾难 (4 Major Hazards)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-mono text-[9px] font-bold">System Crashing Hazards</span>
+                    </div>
+
+                    <!-- 4 Hazards Stack -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans mb-1.5">
+                        <!-- Hazard 1: Undo Bloat -->
+                        <div class="p-1.5 rounded-xl bg-white border border-rose-200 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="text-rose-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-database text-rose-600"></i>
+                                    ① Undo Log 物理膨胀与 Purge 线程严重滞后
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">ibdata1 Bloat</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                长事务挂起的 ReadView 会阻止后台 Purge 线程回收比其更早的旧 Undo 页。旧 Undo 日志无法被物理清除，导致 <code class="font-mono text-rose-900 font-bold">ibdata1</code> 或 undo 表空间物理体积急剧膨胀几百 GB！
+                            </p>
+                        </div>
+
+                        <!-- Hazard 2: MVCC Read Latency -->
+                        <div class="p-1.5 rounded-xl bg-white border border-rose-200 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="text-rose-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-microchip text-rose-600"></i>
+                                    ② MVCC 版本链极长导致读 SQL 耗时暴涨与 CPU 飙高
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">CPU Spikes</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                由于旧 Undo 页无法回收，单条记录的 Undo 版本链可能长达数万节点。后来的读 SQL 在执行 MVCC 可见性比对时，必须沿 `DB_ROLL_PTR` 回溯成千上万个旧版本，引发 **CPU 100% 满载**！
+                            </p>
+                        </div>
+
+                        <!-- Hazard 3: MDL Lock Blocking -->
+                        <div class="p-1.5 rounded-xl bg-white border border-rose-200 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="text-rose-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-lock text-rose-600"></i>
+                                    ③ 阻塞元数据锁 (MDL) 导致全网连接池挂起崩塌
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">MDL Lock Wait</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                未提交的长事务持有 MDL 读锁。此时若发布在线 DDL（`ALTER TABLE`），DDL 申请 MDL 写锁被阻塞；后续发起的**所有普通 SELECT/DML 将被全线阻塞在 MDL 队列**，导致数据库连接池几秒内爆满挂起！
+                            </p>
+                        </div>
+
+                        <!-- Hazard 4: Lock Hold Inflation -->
+                        <div class="p-1.5 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                                <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-arrows-split-up-and-left text-indigo-600"></i>
+                                    ④ 行锁/间隙锁持有时间成倍拉长，引发锁等待超时
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Lock Wait Timeout</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                长事务持有的行锁与 Gap Lock 无法释放，导致并发写同一行的其他连接纷纷触发 `Lock wait timeout exceeded` 报错。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-rose-200 text-[9.5px] font-mono text-rose-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 31 · 只读事务物理优化 (`START TRANSACTION READ ONLY`)</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">长事务治理工程启发 (Long Transaction Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        长事务是高并发数据库中最可怕的“隐形杀手”。它不仅吞噬磁盘 Undo 空间、拉长 MVCC 版本链造成 CPU 飙高，更会因为 MDL 元数据锁挂起全网连接池。在大规模生产环境中，必须通过配置 `pt-kill` 或监控脚本主动杀死运行时间超过 30s 的长事务！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 30 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">30</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[75.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (29.html <- 30.html -> 31.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="29.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">事务管理与长事务物理危害 (Long-Running Transaction Hazards)</span>
+            <a href="31.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="29.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="31.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 开启 Part 04：引导学员剖析长事务的 4 大系统级物理危害：</span>
+                    “向学员解构说明：欢迎来到 Part 04 事务性能与 Disk I/O 调优。<br/>
+                    1. **Undo 膨胀**：长事务开启的 ReadView 会死死扣住旧的 Undo 页，导致 Purge 线程无法清理它们，表空间文件 `ibdata1` 被刷爆几百 GB；<br/>
+                    2. **MVCC 慢查询**：因为旧版本不能清理，单条记录的 Undo 版本链可能有几万个节点，后来的读 SQL 在 MVCC 比对时需要回溯几万次，CPU 瞬间 100% 飙高；<br/>
+                    3. **MDL 锁挂起**：长事务持有的 MDL 读锁会卡住在线 DDL（`ALTER TABLE`），进而导致后续全网进来的普通查询全都被卡在 MDL 锁等待队列里，数据库连接池几秒内爆满卡死！下一个 Slide 31 将讲解只读事务的物理优化。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '31.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '29.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

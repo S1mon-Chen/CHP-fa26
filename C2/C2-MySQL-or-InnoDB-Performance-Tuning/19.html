@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 19 - 大字段剥离与哈希代理索引物理优化 (Large Field Stripping &amp; Hash Proxy Indexes)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-scissors text-cyan-600"></i>
+                <span>Part 02 · 数据库物理结构、数据类型与行格式优化</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                `BLOB`/`TEXT` 大字段剥离与哈希代理索引物理优化
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Vertical Table Partitioning, CRC32/MD5 Hash Proxy Columns &amp; Guarding Against Collision False Matches
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Vertical Partitioning) vs Right Card (Hash Proxy Indexing) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Vertical Partitioning for TEXT/BLOB (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-table-columns text-cyan-600"></i>
+                            <span>1. 物理垂直拆表与 `BLOB`/`TEXT` 大字段剥离</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Vertical Split</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        即便 `DYNAMIC` 格式使用 20 字节指针，若高频 SQL 误写了 <code class="font-mono text-cyan-900 font-bold">SELECT *</code>，仍会强行触发溢出页磁盘 I/O。将低频大字段剥离至独立副表能保持主表极速读写：
+                    </p>
+
+                    <!-- SQL DDL Vertical Partitioning Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 主表：极度紧凑，承载 95% 高频点查与列表 SQL</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> user_main (</div>
+                        <div class="pl-2 text-slate-300">user_id <span class="text-purple-300 font-bold">BIGINT PRIMARY KEY</span>, user_name <span class="text-purple-300 font-bold">VARCHAR(64) NOT NULL</span></div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 副表：按需 JOIN，存放低频 TEXT/BLOB 载荷</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> user_profile (</div>
+                        <div class="pl-2 text-slate-300">user_id <span class="text-purple-300 font-bold">BIGINT PRIMARY KEY</span>, bio_text <span class="text-purple-300 font-bold">TEXT</span></div>
+                        <div class="text-slate-300">);</div>
+                    </div>
+
+                    <!-- Advantages Box -->
+                    <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-gauge-high text-cyan-600"></i>
+                                垂直拆表物理收益
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 font-mono text-[8.5px]">Page Density Up</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **大幅提升 Buffer Pool 页密度**：主表 16KB 页可包含数百条记录，内存缓存利用率最高。</li>
+                            <li>• **避免临时表转盘 (Temp Table On-Disk)**：`GROUP BY` 或 `ORDER BY` 包含 `TEXT` 列时，MySQL 内存临时表引擎（MEMORY）无法处理，会被被迫转为昂贵的磁盘临时表！</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>法则：把不常用的大字段独立建表，主表专注高并发热点字段</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Hash Proxy Indexing (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-hashtag text-indigo-600"></i>
+                            <span>2. 长字符串 CRC32/MD5 哈希代理索引 (Hash Proxy)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">CRC32 Proxy</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        对于很长的 URL 或文本列（如 `VARCHAR(1000)`），前缀索引无法实现覆盖索引且匹配较慢。通过新增一个 4 字节的 **`INT UNSIGNED` 伪哈希列** 进行等值点查：
+                    </p>
+
+                    <!-- SQL DDL & Query Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 增加 url_crc32 哈希代理列并建 B+Tree 索引</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">ALTER TABLE</span> urls <span class="text-indigo-300 font-bold">ADD COLUMN</span> url_crc32 <span class="text-purple-300 font-bold">INT UNSIGNED NOT NULL</span>,</div>
+                        <div class="pl-2 text-emerald-300 font-bold"><span class="text-indigo-300">ADD INDEX</span> idx_crc32 (url_crc32);</div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 等值查询：CPU 整数点查 + 完整字符串兜底校验</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">SELECT</span> * <span class="text-indigo-300 font-bold">FROM</span> urls </div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">WHERE</span> url_crc32 = <span class="text-amber-300 font-bold">CRC32</span>(<span class="text-emerald-300">'https://example.com/a/b/c'</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">AND</span> url = <span class="text-emerald-300">'https://example.com/a/b/c'</span>; <span class="text-slate-500">// 防止哈希碰撞！</span></div>
+                    </div>
+
+                    <!-- Hash Collision Protection Box -->
+                    <div class="p-2 rounded-xl bg-white border border-rose-200 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-rose-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-shield-halved text-rose-600"></i>
+                                防哈希碰撞碰撞红线 (Collision Protection)
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">AND url = ...</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            CRC32 生成 32 位整数（约 42.9 亿取值），在数据量极高时**必然存在哈希碰撞**。查询时必须补上 <code class="font-mono text-rose-900 font-bold">AND url = '...'</code> 条件！索引先通过 4 字节整数过滤出 1~2 条候选行，随后精准核对字符串，效率极高！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 20 · 单表物理行尺寸与列数量物理上限 (Row Size Limits)</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">大字段与长字符串优化启发 (Large Field &amp; Proxy Index Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        大字段是拖垮数据库并发能力的隐形杀手。垂直拆表将 <code class="font-mono text-cyan-900 font-bold">TEXT/BLOB</code> 隔离在辅助表，而 CRC32 哈希代理列则将长字符串匹配巧妙转化为 4 字节整数点查，两者都是用微小设计换取极高物理 QPS 的典型典范！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 19 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">19</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[47.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (18.html <- 19.html -> 20.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="18.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">大字段剥离与哈希代理索引 (Large Field Stripping &amp; Hash Proxy)</span>
+            <a href="20.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="18.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="20.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解大字段拆表与 CRC32 哈希代理：</span>
+                    “向学员解构说明：<br/>
+                    1. **大字段物理拆表**：`TEXT` 和 `BLOB` 如果留在主表，一旦触发临时表操作（如 GROUP BY / ORDER BY），MySQL 内存临时表引擎存不下 `TEXT`，会强制将临时表落盘成物理磁盘临时表，性能陡降！所以主表只放核心标量，把 `TEXT` 拆到副表；<br/>
+                    2. **CRC32 哈希代理索引**：如果长 URL 有几百字节，给全列建索引几乎不可能。我们可以加一个 `INT UNSIGNED` 的 `url_crc32` 字段，给这个 4 字节整数建索引。查询时写 `WHERE url_crc32 = CRC32('...') AND url = '...'`；整数索引定位极快，最后的 `AND url = '...'` 用来防止 CRC32 的哈希碰撞。下一个 Slide 20 将剖析物理行尺寸与列数量限制。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '20.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '18.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

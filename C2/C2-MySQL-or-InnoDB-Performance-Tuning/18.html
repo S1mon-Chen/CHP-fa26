@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 18 - ROW_FORMAT=COMPRESSED 页面压缩与 CPU vs. I/O 权衡 (COMPRESSED Page Compression)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-file-zipper text-cyan-600"></i>
+                <span>Part 02 · 数据库物理结构、数据类型与行格式优化</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                `ROW_FORMAT=COMPRESSED` 页面压缩与 CPU vs. I/O 权衡
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                `KEY_BLOCK_SIZE`, zlib Page Compression, Modification Log &amp; Buffer Pool Dual-Caching
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Compression Mechanics & Buffer Pool Dual-Caching) vs Right Card (Pros vs Cons Trade-off Matrix) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Compression Mechanics & Dual-Caching (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-file-zipper text-cyan-600"></i>
+                            <span>1. 页面级 zlib 压缩与 Buffer Pool 双页缓存机制</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">KEY_BLOCK_SIZE</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        在创建表时指定 <code class="font-mono text-cyan-900 font-bold">ROW_FORMAT=COMPRESSED</code> 和 <code class="font-mono text-cyan-900 font-bold">KEY_BLOCK_SIZE</code>（如 8KB、4KB），InnoDB 使用 zlib 算法对 16KB 页进行落盘压缩：
+                    </p>
+
+                    <!-- SQL DDL Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 声明压缩表 DDL (16KB 页压缩写入 8KB 磁盘块)</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> compressed_logs (</div>
+                        <div class="pl-2 text-slate-300">id <span class="text-purple-300 font-bold">BIGINT PRIMARY KEY</span>, log_data <span class="text-purple-300 font-bold">TEXT</span></div>
+                        <div class="text-slate-300">) <span class="text-emerald-300 font-bold">ENGINE=InnoDB ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8</span>;</div>
+                    </div>
+
+                    <!-- Dual-Page Caching in Buffer Pool -->
+                    <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-memory text-cyan-600"></i>
+                                Buffer Pool 物理双页内存缓存 (Dual-Page Caching)
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 font-mono text-[8.5px]">16KB + 8KB</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **解压页（16KB Uncompressed）**：用于内存中的 SQL 点查与读写修改。</li>
+                            <li>• **压缩页（$K$KB Compressed）**：包含修改日志（Modification Log），用于刷脏落盘。内存紧张时优先淘汰 16KB 解压页，保留 8KB 压缩页！</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>本质：通过把 16KB 数据页压缩为 8KB/4KB，将磁盘和内存存储密度直接翻倍</span>
+                    <i class="fa-solid fa-compress text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Pros vs Cons Trade-off Matrix (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-scale-balanced text-indigo-600"></i>
+                            <span>2. 收益 vs. 代价权衡与高频写失效风险</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Trade-Off Matrix</span>
+                    </div>
+
+                    <!-- Pros & Cons Grid -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-sans mb-1.5">
+                        <!-- Pros -->
+                        <div class="p-2 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
+                            <span class="font-bold text-emerald-950 block flex items-center gap-1 text-[10px] font-mono">
+                                <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                                物理收益 (Pros)
+                            </span>
+                            <ul class="text-[8.5px] text-emerald-900 space-y-0.5 leading-tight">
+                                <li>• **空间节省 50%~70%**：极大地降低磁盘占用与存储成本。</li>
+                                <li>• **I/O 吞吐提升**：减少物理磁盘 Read/Write IOPS 数量。</li>
+                                <li>• **Buffer Pool 逻辑扩容**：允许缓存更多数据页。</li>
+                            </ul>
+                        </div>
+
+                        <!-- Cons -->
+                        <div class="p-2 rounded-xl bg-rose-50/60 border border-rose-200 space-y-1">
+                            <span class="font-bold text-rose-950 block flex items-center gap-1 text-[10px] font-mono">
+                                <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                                物理代价 (Cons)
+                            </span>
+                            <ul class="text-[8.5px] text-rose-900 space-y-0.5 leading-tight">
+                                <li>• **CPU 剧烈消耗**：zlib 频繁压缩/解压缩吃满 CPU。</li>
+                                <li>• **修改日志溢出**：更新填满 Modification Log 会触发**二次重压缩失败**。</li>
+                                <li>• **频繁页分裂**：二次重压缩失败会导致数据页被迫拆分。</li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <!-- Engineering Golden Rule Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8px] space-y-0.5 border border-slate-800">
+                        <span class="text-amber-300 font-bold block">// 选型黄金法则 (Production Selection Rule)</span>
+                        <p class="text-slate-300 text-[8px] font-sans leading-tight">
+                            **严禁用于高频更新/写入的 OLTP 核心数据库**！仅推荐用于**只读/少写的历史归档表、海量日志报表**或磁盘 I/O 成为绝对瓶颈且 CPU 有大量空闲的特定环境。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 19 · 大字段剥离与哈希代理索引 (`BLOB`/`TEXT` 优化)</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">压缩表架构启发 (Compressed Table Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        压缩表是典型的**“用 CPU 算力换取 磁盘 I/O 和 内存空间”** 的技术决策。在现代 NVMe SSD 极其普及的时代，CPU 往往比磁盘 I/O 更为宝贵，因此在 OLTP 系统中应慎用 `ROW_FORMAT=COMPRESSED`！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 18 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">18</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[45.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (17.html <- 18.html -> 19.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="17.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">ROW_FORMAT=COMPRESSED 页面压缩 (Compressed Format)</span>
+            <a href="19.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="17.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="19.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解 COMPRESSED 页面压缩的实现与坑点：</span>
+                    “向学员解构说明：<br/>
+                    1. **原理**：用 `ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8` 时，InnoDB 用 zlib 把 16KB 页压成 8KB 物理块写磁盘。在 Buffer Pool 内存里会同时维护 16KB 解压页和 8KB 压缩页；<br/>
+                    2. **为什么高频写的表不能用**：在压缩页内修改数据时，InnoDB 先把变更写在页内的 Modification Log 区域；一旦 Modification Log 满了，必须强行重新解压并对整页重新 zlib 压缩！如果重新压缩后发现体积超过了 8KB 存不下，就会触发**二次页分裂 (Page Split)**，带来极高 CPU 占用与磁盘抖动；<br/>
+                    下一个 Slide 19 将专门攻克 `BLOB`/`TEXT` 大字段剥离与 CRC32/MD5 哈希代理索引优化。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '19.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '17.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

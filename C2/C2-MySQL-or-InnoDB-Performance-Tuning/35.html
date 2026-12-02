@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 35 - 多线程表缓存与文件句柄调优 (Table Cache &amp; File Descriptors)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-folder-open text-cyan-600"></i>
+                <span>Part 04 · 事务性能、海量数据 Bulk 导入与 Disk I/O 调优</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                多线程表缓存与文件句柄调优 (`table_open_cache`)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Per-Thread Table Cache Handles, `table_definition_cache`, Sizing Formula &amp; `Opened_tables` Diagnostics
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Per-Thread Table Cache & Formula) vs Right Card (Config Parameters & Diagnostics) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Per-Thread Table Cache & Formula (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-diagram-project text-cyan-600"></i>
+                            <span>1. 多线程表缓存物理结构与配置计算公式</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Per-Thread Cache</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        MySQL 是多线程架构。为了避免并发会话互相竞争相同的表句柄指针，**每个并发客户端线程独立打开同一张表时，都需要在内存中单独分配一个 Table Cache 实体**：
+                    </p>
+
+                    <!-- Multi-Thread Table Opening Topology Diagram Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-2 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 并发线程独立打开 Table 句柄示意图 (Table Handle Isolation)</div>
+                        
+                        <div class="grid grid-cols-3 gap-1 text-[7.5px] text-center">
+                            <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                                <span class="text-indigo-300 font-bold block">Session 1 (Thread 1)</span>
+                                <div class="p-1 rounded bg-slate-900 text-emerald-300 border border-slate-800 font-bold">
+                                    Table 'orders' (Handle 1)
+                                </div>
+                            </div>
+
+                            <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                                <span class="text-indigo-300 font-bold block">Session 2 (Thread 2)</span>
+                                <div class="p-1 rounded bg-slate-900 text-emerald-300 border border-slate-800 font-bold">
+                                    Table 'orders' (Handle 2)
+                                </div>
+                            </div>
+
+                            <div class="p-1.5 rounded bg-slate-950 border border-slate-800 space-y-0.5">
+                                <span class="text-indigo-300 font-bold block">Session N (Thread N)</span>
+                                <div class="p-1 rounded bg-slate-900 text-slate-500 border border-slate-800">
+                                    Table 'orders' (Handle N)
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- KaTeX Sizing Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 border border-slate-800">
+                        <span class="text-[9px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">table_open_cache 推荐下限公式</span>
+                        <div class="text-xs md:text-sm font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{table\_open\_cache} \ge \text{max\_connections} \times N_{\text{Max Joined Tables}}$$
+                        </div>
+                        <p class="text-[8.5px] text-slate-300 font-sans leading-tight">
+                            若业务 SQL 平均 JOIN 3 张表，且配置 `max_connections = 2000`，则 `table_open_cache` 至少需设为 6000！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>法则：表句柄不够会导致频繁销毁与重新打开文件，触发高额 OS 文件开销</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Config Parameters & Status Diagnostics (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-sliders text-indigo-600"></i>
+                            <span>2. 生产关键参数配置与 `Opened_tables` 监控诊断</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Diagnostics</span>
+                    </div>
+
+                    <!-- Config Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. my.cnf 生产推荐参数配置</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">table_open_cache</span> = <span class="text-emerald-300 font-bold">8000</span>         <span class="text-slate-500">// 打开表句柄总上限</span></div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">table_definition_cache</span> = <span class="text-emerald-300 font-bold">4000</span>   <span class="text-slate-500">// 缓存表元数据字典结构</span></div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">open_files_limit</span> = <span class="text-amber-300 font-bold">65535</span>          <span class="text-slate-500">// OS 层文件描述符句柄上限</span></div>
+
+                        <div class="text-cyan-400 font-bold pt-1">// 2. 运行状态监控查询指令</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">SHOW GLOBAL STATUS LIKE</span> <span class="text-emerald-300">'Open%tables%'</span>;</div>
+                    </div>
+
+                    <!-- Diagnostic Metrics Breakdown Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-chart-line text-indigo-600"></i>
+                                `Open_tables` vs. `Opened_tables` 诊断判定
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Cache Thrashing</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **`Open_tables`**：当前内存中正在缓存的物理表句柄数量。</li>
+                            <li>• **`Opened_tables` 爆表告警**：累计打开表的总次数。若 `Opened_tables` **增长极快**，说明表缓存已满，正陷入频繁的 **“打开表 $\to$ 淘汰驱逐 $\to$ 重新打开”** 的抖动中，必须大幅调大 `table_open_cache`！</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 36 · 内部临时表机制（Memory 引擎向磁盘临时表转换死穴）</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">表缓存与句柄调优工程启发 (Table Cache Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在大规模高并发系统中，`table_open_cache` 设得太小会导致多线程频繁争抢表句柄，产生大量文件系统的 `open()` 与 `close()` 系统调用开销。配合调大 Linux 系统的 `open_files_limit`，可以保持高并发场景下稳定的极速响应！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 35 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">35</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[87.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (34.html <- 35.html -> 36.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="34.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">多线程表缓存与文件句柄调优 (`table_open_cache`)</span>
+            <a href="36.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="34.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="36.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解 table_open_cache 多线程表句柄隔离：</span>
+                    “向学员做解构说明：<br/>
+                    1. **多线程打开表机制**：MySQL 是多线程架构，如果线程 A 和线程 B 同时执行查询 `orders` 表的 SQL，为了避免线程干扰，它们各自会在内存中占据一个独立的 `orders` 表句柄实体；<br/>
+                    2. **计算公式**：$\text{table\_open\_cache} \ge \text{max\_connections} \times N$。假设 1000 个并发连接，每个 SQL JOIN 4 张表，那么至少需要 4000 个表缓存；<br/>
+                    3. **诊断指标**：用 `SHOW GLOBAL STATUS LIKE 'Open%tables%'` 观察 `Opened_tables`。如果这个数字飙得很快，说明 `table_open_cache` 设小了，系统在频繁做‘打开表 $\to$ 缓存满驱逐 $\to$ 重新打开表’，导致大量 OS 系统调用耗时！下一个 Slide 36 将讲解内部临时表机制。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '36.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '34.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

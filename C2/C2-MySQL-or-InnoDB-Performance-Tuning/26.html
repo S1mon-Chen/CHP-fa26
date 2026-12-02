@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 26 - Page Cleaner 多线程刷脏与异步 Flush (Page Cleaner Threads &amp; Asynchronous Flushing)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-broom text-cyan-600"></i>
+                <span>Part 03 · InnoDB 内存架构与 Buffer Pool 深度调优</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Page Cleaner 多线程后台刷脏机制 (Asynchronous Flushing)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                `innodb_page_cleaners`, LRU vs. Flush List Dual Pipelines, Auto-Alignment Rule &amp; Preventing IO Stalls
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Page Cleaner Architecture & Auto-Alignment) vs Right Card (Dual Flushing Pipelines) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Page Cleaner Architecture & Auto-Alignment (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-gears text-cyan-600"></i>
+                            <span>1. Page Cleaner 线程池解耦与 1:1 自动对齐</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">innodb_page_cleaners</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        在旧版本 MySQL 中，脏页刷盘由单个 Master 线程完成，高并发写入下容易导致磁盘 I/O 卡死（IO Stall）。MySQL 8.0 引入了**多线程 Page Cleaner 线程池**：
+                    </p>
+
+                    <!-- KaTeX Formula Box for Thread Alignment -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[9px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">Page Cleaner 自动向下对齐规则</span>
+                        <div class="text-xs md:text-sm font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{Actual Cleaners} = \min(\text{innodb\_page\_cleaners}, \text{innodb\_buffer\_pool\_instances})$$
+                        </div>
+                        <p class="text-[8.5px] text-slate-300 font-sans leading-tight">
+                            若配置 `page_cleaners > instances`，系统会自动将线程数向下调整至等于 `instances`，实现 1:1 绑定以消除锁竞争！
+                        </p>
+                    </div>
+
+                    <!-- Config Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-cyan-400 font-bold">// my.cnf / my.ini 生产推荐刷脏配置</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">innodb_buffer_pool_instances</span> = <span class="text-amber-300 font-bold">16</span></div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">innodb_page_cleaners</span> = <span class="text-emerald-300 font-bold">16</span>  <span class="text-slate-500">// 1:1 独立绑定各 Buffer Pool 实例</span></div>
+
+                        <div class="p-1.5 rounded bg-slate-950 border border-indigo-800 text-indigo-300 text-[8px] space-y-0.5 mt-1">
+                            <span class="text-emerald-400 font-bold">后台线程诊断指令：</span>
+                            <div><span class="text-indigo-300 font-bold">SHOW ENGINE INNODB STATUS</span>;</div>
+                            <div class="text-slate-400 text-[7.5px]">// 观察 Pending flushes (BP/LRU) 是否常态归零</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>收益：多线程并行刷盘将 SQL 执行线程与物理 I/O 阻塞彻底解耦</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Dual Flushing Pipelines (LRU vs Flush List) (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-arrows-split-up-and-left text-indigo-600"></i>
+                            <span>2. 双路异步刷脏管线：LRU 链表 vs. Flush 链表</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Dual Pipelines</span>
+                    </div>
+
+                    <!-- Dual Flushing Pipelines Stack -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans mb-1.5">
+                        <!-- Pipeline 1: LRU List Flushing -->
+                        <div class="p-2 rounded-xl bg-white border border-teal-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-teal-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-list-ul text-teal-600"></i>
+                                    ① LRU 链表尾部刷脏 (LRU Flushing)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 font-mono text-[8.5px]">Free Page Replacement</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                • **核心目的**：为新数据页加载保障足够的**空闲干净页 (Clean Pages)**。<br/>
+                                • **触发时机**：当 LRU 链表尾部（Old Sublist 尾）无干净页可用时，Page Cleaner 优先刷脏尾部冷页，将其转化为空闲页。
+                            </p>
+                        </div>
+
+                        <!-- Pipeline 2: Flush List Flushing -->
+                        <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-indigo-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-clock-rotate-left text-indigo-600"></i>
+                                    ② Flush 链表重做日志推进刷脏 (Flush List Flushing)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Checkpoint LSN Advance</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight">
+                                • **核心目的**：按变脏的最早 LSN（<code class="font-mono text-indigo-900">oldest_modification</code>）顺序刷盘，推进 **Redo Log Checkpoint LSN**。<br/>
+                                • **触发时机**：根据脏页比例水位线及 Redo Log 日志空间使用率自动触发，避免 Redo Log 爆满。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Synchronous Stall Warning Box -->
+                    <div class="p-2 rounded-xl bg-white border border-rose-200 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-rose-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                                同步前台刷脏灾难 (Sync IO Stall)
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 font-mono text-[8.5px]">Dirty Ratio &gt; 75%</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            如果后台 Page Cleaner 刷脏速度跟不上应用写入速度，当脏页占比超过阈值或 Redo Log 日志环被填满时，用户 SQL 执行线程会被**强行挂起（Stall）**，被迫亲自同步执行刷脏落盘，导致数据库 QPS 骤降至零！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 27 · 脏页水位线与 `innodb_io_capacity` 磁盘 IOPS 调优</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">Page Cleaner 刷脏工程启发 (Page Cleaner Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        Page Cleaner 线程池是数据库异步 I/O 调优的核心支撑。通过让 `innodb_page_cleaners` 与 `innodb_buffer_pool_instances` 保持 1:1 精准对齐，能够消除多线程跨实例刷盘的锁竞争，维持平滑无卡顿的数据库高 QPS！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 26 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">26</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[65.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (25.html <- 26.html -> 27.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="25.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Page Cleaner 多线程刷脏机制 (Asynchronous Flushing)</span>
+            <a href="27.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="25.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="27.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解 Page Cleaner 线程池与双刷盘管线：</span>
+                    “向学员做解构说明：<br/>
+                    1. **为什么需要 Page Cleaner 线程池**：早期 MySQL 由单线程（Master Thread）负责刷脏页，写高并发时磁盘写跟不上，SQL 线程被迫卡死；<br/>
+                    2. **双路刷脏管线**：<br/>
+                       - **LRU Flushing**：为了腾出干净的空闲页供读 SQL 加载新页；<br/>
+                       - **Flush List Flushing**：按脏页最早变脏的 LSN（`oldest_modification`）顺序刷盘，推进 Redo Log 的 Checkpoint 位置，防止 Redo Log 满；<br/>
+                    3. **1:1 自动对齐**：如果把 `innodb_page_cleaners` 设得比 `innodb_buffer_pool_instances` 大，MySQL 会自动将其降到与 `instances` 相等，保障 1 个 Cleaner 线程处理 1 个 Buffer Pool 实例。下一个 Slide 27 将讲解脏页水位线与 `innodb_io_capacity` 调优。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '27.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '25.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

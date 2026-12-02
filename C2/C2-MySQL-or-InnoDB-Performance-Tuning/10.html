@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 10 - MySQL 8.0 降序索引物理扫描优化 (Descending Indexes)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-arrow-down-short-wide text-cyan-600"></i>
+                <span>Part 01 · 数据库性能调优总览与 B+Tree 索引物理设计</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                MySQL 8.0 降序索引物理扫描优化 (Descending Indexes)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Physical Reverse Ordering (`INDEX (c1 ASC, c2 DESC)`), Eliminating Backward Scans &amp; Mixed ORDER BY Optimizations
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Physical Evolution) vs Right Card (Mixed ORDER BY Matrix) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: Physical Storage Evolution (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-clock-rotate-left text-cyan-600"></i>
+                            <span>1. MySQL 5.7 以前 vs. MySQL 8.0 物理存储演进</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">Physical Evolution</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        在 MySQL 8.0 之前，DDL 中的 <code class="font-mono text-cyan-900 font-bold">DESC</code> 关键字会被编译器默默忽略，索引只能以升序（ASC）物理存储：
+                    </p>
+
+                    <!-- Pre-8.0 vs 8.0 Physical Code Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// DDL 定义多列混合排序索引</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">CREATE TABLE</span> t_rank (</div>
+                        <div class="pl-2 text-slate-300">category_id <span class="text-purple-300 font-bold">INT</span>, score <span class="text-purple-300 font-bold">INT</span>,</div>
+                        <div class="pl-2 text-emerald-300 font-bold">INDEX idx_cat_score (category_id ASC, score DESC)</div>
+                        <div class="text-slate-300">);</div>
+
+                        <div class="grid grid-cols-2 gap-1 pt-1 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-slate-950 border border-rose-800 text-rose-300 space-y-0.5">
+                                <strong class="text-rose-400 block font-mono font-bold">MySQL 5.7 及以前（物理伪降序）</strong>
+                                <span>`DESC` 被忽略！B+Tree 仅存储升序。遇到 `c1 ASC, c2 DESC` 无法直接利用索引，被迫进行 **filesort** 或低效的 **Backward index scan**！</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-950 border border-emerald-800 text-emerald-300 space-y-0.5">
+                                <strong class="text-emerald-400 block font-mono font-bold">MySQL 8.0（真物理降序 ★）</strong>
+                                <span>`score` 字段在 B+Tree 叶子页中**真正按倒序排列**！正向扫描即可完美匹配 `category_id ASC, score DESC`！</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Why Forward > Backward Box -->
+                    <div class="p-2 rounded-xl bg-white border border-cyan-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-cyan-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-gauge-high text-cyan-600"></i>
+                                物理细节：为什么 Forward Scan 远快于 Backward Scan？
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 font-mono text-[8.5px]">15%-25% Faster</span>
+                        </span>
+                        <ul class="text-[8.5px] text-slate-600 space-y-0.5 leading-tight font-sans">
+                            <li>• **Page Directory（页目录）定向**：InnoDB 数据页内部的目录槽（Slot）指针是**单向正向**构建的，反向解析指针额外消耗 CPU。</li>
+                            <li>• **CPU 预读（Prefetching）**：B+Tree 双向链表的正向指针（Next Page）更符合 CPU 内存预读和 Cache Line 缓存机制。</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>规则：8.0 降序索引彻底消除了混合排序查询中的 Backward Scan 性能惩罚</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: Mixed ORDER BY Optimizer Match Matrix (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-table-list text-indigo-600"></i>
+                            <span>2. 优化器多列混合排序匹配矩阵 (Mixed ORDER BY Matrix)</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Match Matrix</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-600 font-sans leading-relaxed mb-1.5">
+                        假设表上建立索引 <code class="font-mono text-indigo-900 font-bold">INDEX idx_mix (c1 ASC, c2 DESC)</code>，优化器的扫描方式如下：
+                    </p>
+
+                    <!-- Match Matrix Table -->
+                    <div class="overflow-x-auto rounded-xl border border-indigo-100 bg-white mb-1.5">
+                        <table class="w-full text-left border-collapse font-sans text-[8.5px]">
+                            <thead>
+                                <tr class="border-b border-indigo-200 bg-slate-50 font-mono text-[8px] text-slate-700">
+                                    <th class="py-1.5 px-2 font-bold text-indigo-900">查询 SQL `ORDER BY` 子句</th>
+                                    <th class="py-1.5 px-2 font-bold text-slate-800">优化器物理扫描模式</th>
+                                    <th class="py-1.5 px-2 font-bold text-slate-800">性能评价</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 leading-tight">
+                                <tr>
+                                    <td class="py-1.5 px-2 font-mono text-slate-800 font-bold">ORDER BY c1 ASC, c2 DESC</td>
+                                    <td class="py-1.5 px-2 font-mono text-emerald-700 font-bold">Forward index scan</td>
+                                    <td class="py-1.5 px-2 text-emerald-700 font-bold">完美命中，极致 CPU 缓存效率 ★</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1.5 px-2 font-mono text-slate-800 font-bold">ORDER BY c1 DESC, c2 ASC</td>
+                                    <td class="py-1.5 px-2 font-mono text-teal-700">Backward index scan</td>
+                                    <td class="py-1.5 px-2 text-teal-700">完美方向颠倒，高效反向扫描</td>
+                                </tr>
+                                <tr class="bg-rose-50/30">
+                                    <td class="py-1.5 px-2 font-mono text-slate-800">ORDER BY c1 ASC, c2 ASC</td>
+                                    <td class="py-1.5 px-2 font-mono text-rose-700 font-bold">Using filesort!</td>
+                                    <td class="py-1.5 px-2 text-rose-700 font-bold">方向混杂，无法利用索引排序！</td>
+                                </tr>
+                                <tr class="bg-rose-50/30">
+                                    <td class="py-1.5 px-2 font-mono text-slate-800">ORDER BY c1 DESC, c2 DESC</td>
+                                    <td class="py-1.5 px-2 font-mono text-rose-700 font-bold">Using filesort!</td>
+                                    <td class="py-1.5 px-2 text-rose-700 font-bold">方向混杂，无法利用索引排序！</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- EXPLAIN Analysis Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-magnifying-glass text-indigo-600"></i>
+                                `EXPLAIN` 校验指令
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Extra Field</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            通过 <code class="font-mono text-indigo-900 font-bold">EXPLAIN</code> 查看 `Extra` 列：若显示 <code class="font-mono text-emerald-800 font-bold">Backward index scan</code>，说明正在使用反向链表扫描；若显示 <code class="font-mono text-rose-800 font-bold">Using filesort</code>，说明索引排序彻底失效！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启下一个核心：Slide 11 · MySQL 8.0 隐藏索引 (Invisible Indexes) 与线上安全灰度调优</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">降序索引工程启发 (Descending Index Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在高频排行榜、日志时间线及多条件混合排序场景（如 `ORDER BY create_time DESC, priority ASC`）中，显式建好方向完全契合的 MySQL 8.0 降序索引，能够直接消除昂贵的 CPU `filesort` 与反向扫描瓶颈！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 10 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">10</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[25.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (9.html <- 10.html -> 11.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="9.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">MySQL 8.0 降序索引 (Descending Indexes)</span>
+            <a href="11.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="9.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="11.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员透视 MySQL 8.0 降序索引的内核改变：</span>
+                    “向学员做深入解构：<br/>
+                    1. **以前的伪降序**：MySQL 5.7 以前在 `CREATE INDEX` 里写 `DESC` 是无效的，索引只有升序。遇到 `ORDER BY c1 ASC, c2 DESC` 这种混合排序，由于方向冲突，只能走昂贵的 `filesort`；或者走反向扫描 `Backward index scan`；<br/>
+                    2. **反向扫描为什么慢**：InnoDB 数据页内部的二分槽（Page Directory）指针是单向正向链接的，CPU 的 Prefetch 指令也对正向数据页更友好，反向扫描有 15%~25% 的性能惩罚；<br/>
+                    3. **8.0 真降序**：MySQL 8.0 使得 key 直接按倒序存放，正向扫描 `Forward index scan` 就能完美匹配混合排序。下一个 Slide 11 将探讨 8.0 的隐藏索引 `INVISIBLE`。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '11.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '9.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

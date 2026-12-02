@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <!-- STREAMING_CHUNK:Configuring metadata, Tailwind CSS, and KaTeX engine... -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 38 - MySQL 8.0 Hash Join 算法对 Block Nested-Loop 的物理替代 (Hash Join)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            900: '#164e63',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- STREAMING_CHUNK:Rendering header bar controls... -->
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cyan-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 2 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cyan-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- STREAMING_CHUNK:Building title block and slide headers... -->
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-bolt text-cyan-600"></i>
+                <span>Part 04 · 事务性能、海量数据 Bulk 导入与 Disk I/O 调优</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                MySQL 8.0 Hash Join 算法对 Block Nested-Loop 的物理替代
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-500 mt-0.5">
+                Legacy BNL Defect ($O(M \times N)$), Build &amp; Probe Phases ($O(M+N)$), `join_buffer_size` &amp; EXPLAIN Tree Format
+            </p>
+        </div>
+
+        <!-- STREAMING_CHUNK:Structuring layout grid for BNL vs Hash Join mechanics and EXPLAIN tree verification... -->
+        <!-- Content Grid: Left Card (BNL Defect & Hash Join 2-Phase Mechanics) vs Right Card (SQL EXPLAIN Tree & join_buffer_size) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Card: BNL Defect & Hash Join 2-Phase Mechanics (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-cyan-200 bg-cyan-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cyan-200">
+                        <h3 class="text-xs font-mono font-bold text-cyan-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-diagram-project text-cyan-600"></i>
+                            <span>1. 传统 BNL 缺陷与 Hash Join 两阶段物理算法</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 font-mono text-[9px] font-bold">O(M+N) Algorithm</span>
+                    </div>
+
+                    <!-- Time Complexity Comparison KaTeX Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-center space-y-1 mb-1.5 border border-slate-800">
+                        <span class="text-[9px] font-mono font-bold text-cyan-300 block uppercase tracking-wider">算法时间复杂度物理降维</span>
+                        <div class="text-xs font-mono text-teal-300 font-bold py-0.5 overflow-x-auto">
+                            $$\text{BNL Complexity: } O(M \times N) \quad \implies \quad \text{Hash Join Complexity: } O(M + N)$$
+                        </div>
+                        <p class="text-[8.5px] text-slate-300 font-sans leading-tight">
+                            MySQL 8.0.20+ 彻底废弃 Block Nested-Loop (BNL)，无索引连接性能拉升数倍！
+                        </p>
+                    </div>
+
+                    <!-- 2-Phase Hash Join Pipeline -->
+                    <div class="space-y-1.5 text-xs text-slate-700 font-sans mb-1">
+                        <!-- Phase 1: Build Phase -->
+                        <div class="p-2 rounded-xl bg-white border border-teal-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-teal-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-cubes text-teal-600"></i>
+                                    ① 构建阶段 (Build Phase)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 font-mono text-[8.5px]">Smaller Table In-Memory</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                                优化器选择驱动较小的表（Build Input），在内存 Join Buffer 中构建基于连接键（Join Key）哈希值的 **In-Memory Hash Table**。
+                            </p>
+                        </div>
+
+                        <!-- Phase 2: Probe Phase -->
+                        <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-0.5 text-[9.5px]">
+                            <span class="font-bold text-slate-900 block flex items-center justify-between">
+                                <span class="font-mono text-indigo-900 font-bold flex items-center gap-1">
+                                    <i class="fa-solid fa-magnifying-glass text-indigo-600"></i>
+                                    ② 探测阶段 (Probe Phase)
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">O(1) Hash Lookup</span>
+                            </span>
+                            <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                                逐行顺序读取较大被驱动表（Probe Input），计算其连接键哈希值，并在内存 Hash Table 中进行 **$O(1)$ 极速点查匹配**！
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-cyan-200 text-[9.5px] font-mono text-cyan-800 flex items-center justify-between">
+                    <span>本质：将内表全表死刷转化为内存哈希极速检索，彻底消除磁盘与 Buffer Pool 换出</span>
+                    <i class="fa-solid fa-circle-check text-cyan-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Card: EXPLAIN Tree Format & join_buffer_size Memory Limits (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <h3 class="text-xs font-mono font-bold text-indigo-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-terminal text-indigo-600"></i>
+                            <span>2. `EXPLAIN FORMAT=TREE` 诊断校验与内存溢出落盘</span>
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">Tree Diagnostics</span>
+                    </div>
+
+                    <!-- SQL Code & EXPLAIN Tree Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[8.5px] space-y-1.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-cyan-400 font-bold">// 1. 无索引连接 SQL 校验</div>
+                        <div class="text-slate-300"><span class="text-indigo-300 font-bold">EXPLAIN FORMAT=TREE SELECT</span> * <span class="text-indigo-300 font-bold">FROM</span> orders o <span class="text-indigo-300 font-bold">JOIN</span> users u <span class="text-indigo-300 font-bold">ON</span> o.user_id = u.id;</div>
+
+                        <div class="text-cyan-400 font-bold pt-0.5">// 2. 输出结果显示 Inner hash join 树状执行计划</div>
+                        <div class="text-emerald-300 font-bold text-[8px]">
+                            -&gt; Inner hash join (u.id = o.user_id)  (cost=1052.15 rows=1000)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;-&gt; Table scan on o  (cost=102.50 rows=1000)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;-&gt; Hash
+                        </div>
+
+                        <div class="text-slate-400 text-[8px]">// 看到 "Inner hash join" 即代表 Hash Join 算法已成功生效！</div>
+                    </div>
+
+                    <!-- Memory Limit & Disk Spilling Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 text-[9.5px]">
+                        <span class="font-bold text-slate-900 block flex items-center justify-between font-mono">
+                            <span class="text-indigo-900 font-bold flex items-center gap-1">
+                                <i class="fa-solid fa-sliders text-indigo-600"></i>
+                                `join_buffer_size` 内存上限与落盘溢出 (Disk Spill)
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[8.5px]">Spill to On-Disk Chunk</span>
+                        </span>
+                        <p class="text-[8.5px] text-slate-600 leading-tight font-sans">
+                            • **内存分配**：Hash Table 大小受 <code class="font-mono text-indigo-900 font-bold">join_buffer_size</code>（默认 256KB）调控。<br/>
+                            • **溢出落盘**：如果 Build Input 表太大装不下，MySQL 会将 Hash Table 分块写到磁盘临时文件（On-disk Chunk Files），采用 **On-disk Hash Join**，性能会有所下降但仍远优于旧版 BNL！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-800 flex items-center justify-between">
+                    <span>开启 Part 05：Slide 39 · 第 2 讲全讲知识图谱总结与复盘</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-cyan-200 bg-cyan-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-cyan-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-lightbulb"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-cyan-900">Hash Join 优化器工程启发 (Hash Join Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        MySQL 8.0 引入 Hash Join 是查询优化器近十年来最重大的内核改进之一。它将复杂无索引关联从 $O(M \times N)$ 的死刷惩罚降低到 $O(M+N)$，极大保障了数据分析与复杂报表查询在未建立合适索引时的物理性能底线！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-cyan-200 text-cyan-800 font-bold">Slide 38 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- STREAMING_CHUNK:Rendering footer navigation... -->
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">38</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cyan-600 h-full w-[95.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (37.html <- 38.html -> 39.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="37.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">MySQL 8.0 Hash Join 算法对 Block Nested-Loop 的替代</span>
+            <a href="39.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50 hover:text-cyan-600 hover:border-cyan-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="37.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="39.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cyan-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- STREAMING_CHUNK:Rendering speaker notes drawer... -->
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cyan-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cyan-50 border border-cyan-200">
+                    <span class="font-bold text-cyan-900 block mb-1">🎯 引导学员理解 Hash Join 对旧版 BNL 的替代：</span>
+                    “向学员做解构说明：在 MySQL 8.0.20 之前，如果两个表关联查询没有索引，优化器使用的是 Block Nested-Loop (BNL)。BNL 需要把驱动表分块载入 Join Buffer，然后对被驱动表进行反复的全表扫描，时间复杂度是 $O(M \times N)$；<br/>
+                    1. **Hash Join 两阶段**：MySQL 8.0 完全废弃了 BNL，引入了 Hash Join。它分为 Build 阶段（把小表放入内存建 Hash 表）和 Probe 阶段（大表逐行算 Hash 值点查），复杂度降到 $O(M + N)$；<br/>
+                    2. **`join_buffer_size`**：如果 Hash 表太大装不下内存，MySQL 会把 Hash 表分块写入磁盘临时文件（On-disk Hash Join）；<br/>
+                    3. **校验指令**：使用 `EXPLAIN FORMAT=TREE` 可以看到树状的 `Inner hash join` 输出。下一个 Slide 39 将进行第 2 讲全讲知识图谱总结。”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- STREAMING_CHUNK:Attaching keyboard and window event listeners... -->
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '39.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '37.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
