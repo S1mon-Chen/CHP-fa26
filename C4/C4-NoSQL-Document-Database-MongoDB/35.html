@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 35 - 水平扩展与分片动机：什么时候需要分片？ (Scaling Out via Sharding: Motivation & When to Shard)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mongo: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            200: '#bbf7d0',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                            dark: '#001e2b',
+                            green: '#00ed64',
+                            forest: '#00684a',
+                            spring: '#13aa52'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 4 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-purple-600"></i>
+                <span>Part 05 · 高可用复制集与分布式分片集群</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                水平扩展与分片动机：什么时候需要分片？ (Scaling Out via Sharding)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-purple-800 mt-0.5 font-semibold">
+                Scale-Up vs. Scale-Out, Hardware Limits, Working Set Memory Saturation &amp; Sharding Triggers
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Scale-Up Limits & Working Set (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-100 border border-purple-200 text-purple-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-server"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">1. 向上扩展 (Scale-Up) 的物理极限与工作集理论</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Scale-Up Limits</span>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-circle-info text-purple-600"></i>
+                            单机硬件天花板 (Hardware Ceiling)
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            虽然复制集（Replica Set）保障了高可用与读写分离，但主节点（Primary）依然是单个计算和存储单元。当企业级业务数据量膨胀至数 TB 级别时，单台服务器的 CPU、磁盘 I/O 吞吐和内存容量将达到极限。
+                        </p>
+                    </div>
+
+                    <!-- Working Set Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[8px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed mb-1">
+                        <div class="text-purple-400 font-bold">// 工作集 (Working Set) 内存饱和定律：</div>
+                        <div class="text-slate-300">当活跃热点数据（Working Set）<span class="text-amber-300 font-bold">超出主节点物理 RAM 容量</span>时，WiredTiger Cache 命中率骤降，导致频繁的磁盘随机 I/O 换页，数据库性能呈指数级崩溃！</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>提示：当 Scale-Up 边际成本过高或触顶时，必须转向 Scale-Out（水平切片）</span>
+                    <i class="fa-solid fa-circle-check text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Sharding Triggers & Architectural Goals (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-bullseye"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-indigo-950">2. 触发分片（Sharding）的三大硬性业务指标</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-200 text-indigo-900 font-mono text-[9px] font-bold">Sharding Triggers</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-700 font-sans leading-relaxed mb-1.5">
+                        满足以下任意条件时，即标志着系统必须引入**分布式分片集群（Sharded Cluster）**进行水平扩展：
+                    </p>
+
+                    <!-- Triggers List Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-200 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-indigo-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-list-check text-indigo-600"></i>
+                            何时实施分片？
+                        </div>
+                        <ul class="text-slate-600 space-y-0.5 leading-tight">
+                            <li>• **存储容量超限**：单台服务器或复制集的磁盘物理存储容量即将耗尽（如超过几 TB）。</li>
+                            <li>• **写并发瓶颈**：单主库的写入请求量超出其 CPU/磁盘持久化处理极限，需要多主并发分流。</li>
+                            <li>• **工作集内存溢出**：活动数据集（Working Set）无法完全装入 RAM，导致频繁磁盘换页。</li>
+                        </ul>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[8px] text-slate-200 border border-slate-800">
+                        <span class="text-purple-400 font-bold">// 分片核心目标：</span> 将海量数据和读写负载透明拆分并均匀分布到多个独立的复制集中，实现无限横向扩展（Scale-Out）！
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-900 font-bold flex items-center justify-between">
+                    <span>Part 05 进阶：分片架构为企业级海量业务提供无限横向扩展能力</span>
+                    <i class="fa-solid fa-flag-checkered text-indigo-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">分片架构动机工程启发 (Sharding Motivation Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        当单机硬件配置达到天花板且工作集内存饱和时，分片集群成为保障高并发大吞吐系统永不崩溃的唯一架构出路。下一节我们将解构 `mongos` 路由与分片集群拓扑！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 35 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">35</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[87.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="34.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">水平扩展与分片动机：什么时候需要分片？</span>
+            <a href="36.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="34.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="36.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解什么时候需要引入分片：</span>
+                    “向学员做解构说明：<br>
+                    1. **向上扩展（Scale-Up）的局限**：单机硬件有物理极限，当数据量和写并发达到单机天花板时必须分片；<br>
+                    2. **工作集内存饱和定律（Working Set）**：强调热点数据一旦超过物理内存，磁盘换页会造成性能崩塌；<br/>
+                    3. **三大分片触发指标**：存储超限、写并发瓶颈、工作集溢出；<br/>
+                    接下来我们将进一步探讨分片集群的拓扑结构！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '36.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '34.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

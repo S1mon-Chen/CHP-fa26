@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 19 - 管道阶段：$sort, $skip, $limit 与内存限制 (Pipeline Stages: $sort, $skip, $limit)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mongo: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            200: '#bbf7d0',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                            dark: '#001e2b',
+                            green: '#00ed64',
+                            forest: '#00684a',
+                            spring: '#13aa52'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-teal-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 4 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-teal-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-teal-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-emerald-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-arrow-down-wide-short text-teal-600"></i>
+                <span>Part 02 · CRUD 查询进阶与多阶段聚合管道</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                管道阶段：$sort, $skip, $limit 与内存限制 (Pipeline Stages: $sort, $skip, $limit)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-teal-800 mt-0.5 font-semibold">
+                Fourth Stage Sorting (`$sort`), Pagination Control (`$skip`, `$limit`), 100MB RAM Limit &amp; allowDiskUse Optimization
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Stage Definitions & Code (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-teal-200 bg-teal-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-teal-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-teal-100 border border-teal-200 text-teal-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-code"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-teal-950">1. 第四阶段 `$sort` 与分页控制语法规范</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 font-mono text-[9px] font-bold">Stage 4 Spec</span>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-teal-100 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-teal-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-circle-info text-teal-600"></i>
+                            管道收官阶段作用 (Sorting &amp; Paging)
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            聚合管道的第四阶段通常利用 <code class="font-mono text-teal-900 bg-slate-100 px-1 rounded">{ $sort: { averageGenreRating: -1 } }</code> 根据上游计算出的平均评分进行降序排序，并可结合 <code class="font-mono text-teal-900 bg-slate-100 px-1 rounded">{ $limit: 10 }</code> 获取 Top 10 榜单。
+                        </p>
+                    </div>
+
+                    <!-- Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1">
+                        <div class="text-teal-400 font-bold">// 完整四阶段聚合管道调用代码 (对应 PPT 第 36, 38 页):</div>
+                        <div class="text-slate-300">db.<span class="text-amber-300">movies</span>.<span class="text-cyan-300 font-bold">aggregate</span>([</div>
+                        <div class="pl-3 text-slate-300">{ <span class="text-cyan-400">$project</span>: { _id: <span class="text-indigo-300">0</span>, genres: <span class="text-indigo-300">1</span>, imdb: <span class="text-indigo-300">1</span> } },</div>
+                        <div class="pl-3 text-slate-300">{ <span class="text-cyan-400">$unwind</span>: <span class="text-amber-300">"$genres"</span> },</div>
+                        <div class="pl-3 text-slate-300">{ <span class="text-cyan-400">$group</span>: { _id: <span class="text-amber-300">"$genres"</span>, averageGenreRating: { <span class="text-cyan-400">$avg</span>: <span class="text-amber-300">"$imdb.rating"</span> } } },</div>
+                        <div class="pl-3 text-slate-300">{ <span class="text-cyan-400">$sort</span>: { averageGenreRating: <span class="text-indigo-300">-1</span> } },</div>
+                        <div class="pl-3 text-slate-300">{ <span class="text-cyan-400">$limit</span>: <span class="text-indigo-300">10</span> }</div>
+                        <div class="text-slate-300">]);</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-teal-200 text-[9px] font-mono text-teal-900 font-bold flex items-center justify-between">
+                    <span>提示：$sort 结合 $limit 时，建议建立索引或利用管道内存优化器</span>
+                    <i class="fa-solid fa-circle-check text-teal-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Memory Limits & allowDiskUse (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-emerald-200 bg-emerald-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-emerald-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-memory"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-emerald-950">2. 100MB 内存硬限制与 `allowDiskUse: true` 优化</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-900 font-mono text-[9px] font-bold">Memory &amp; Disk</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-700 font-sans leading-relaxed mb-1.5">
+                        MongoDB 聚合管道每个阶段默认享有 **100 MB 的 RAM 内存配额**。当 `$sort` 或 `$group` 处理的数据集过大超出 100 MB 时，默认会直接抛出内存溢出错误：
+                    </p>
+
+                    <!-- Error Code Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 text-rose-300 font-mono text-[7.5px] space-y-0.5 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-rose-400 font-bold">// 内存超限错误日志 (Exceeded Memory Limit):</div>
+                        <div>Error: <span class="text-slate-200">Exceeded memory limit for $group, but didn't allow external sort. Pass allowDiskUse:true to allow it.</span></div>
+                    </div>
+
+                    <!-- allowDiskUse Solution Box -->
+                    <div class="p-2 rounded-xl bg-white border border-emerald-200 space-y-1 text-[8.5px] font-sans">
+                        <div class="flex items-center justify-between font-mono font-bold text-emerald-950 text-[9px] border-b border-emerald-100 pb-0.5">
+                            <span class="flex items-center gap-1">
+                                <i class="fa-solid fa-hard-drive text-emerald-600"></i>
+                                解决方案：启用磁盘溢写 (`allowDiskUse: true`)
+                            </span>
+                            <span class="px-1 py-0.2 bg-emerald-100 text-emerald-800 text-[8px] rounded font-bold">Disk Spill</span>
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            在 `aggregate()` 的第二个配置参数对象中传入 <code class="font-mono text-emerald-900 bg-slate-100 px-1 rounded">{ allowDiskUse: true }</code>，允许 MongoDB 在内存耗尽时自动将中间排序结果溢写（Spill）到磁盘临时文件中完成计算。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-emerald-200 text-[9.5px] font-mono text-emerald-900 font-bold flex items-center justify-between">
+                    <span>Part 02 聚合管道圆满收官：从投影、打平、分组到排序分页的完整流式链路</span>
+                    <i class="fa-solid fa-flag-checkered text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-teal-200 bg-teal-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-teal-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-teal-900">排序分页工程启发 (Sorting &amp; Paging Engineering Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        熟练掌握 `$sort`, `$skip`, `$limit` 能够完美实现复杂统计榜单的分页呈现。同时深刻理解 100MB 内存限制与 `allowDiskUse: true` 的配置，是保障生产环境海量数据聚合永不 OOM 崩溃的关键架构保障！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-teal-200 text-teal-800 font-bold">Slide 19 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">19</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-teal-600 h-full w-[47.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (18.html <- 19.html -> 20.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="18.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-teal-50 hover:text-teal-600 hover:border-teal-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">管道阶段：$sort, $skip, $limit 与内存限制</span>
+            <a href="20.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-teal-50 hover:text-teal-600 hover:border-teal-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="18.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-teal-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="20.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-teal-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-teal-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-teal-50 border border-teal-200">
+                    <span class="font-bold text-teal-900 block mb-1">🎯 引导学员掌握第四阶段 `$sort` 与内存溢写优化：</span>
+                    “向学员做解构说明（参考 PPT 第 36, 38 页）：<br/>
+                    1. **第四阶段 (`$sort` 与 `$limit`)**：在经过 `$group` 分组求均分后，我们通过 `{ $sort: { averageGenreRating: -1 } }` 对各题材均分进行降序排序，并通过 `$limit: 10` 截取 Top 10 电影题材榜单；<br/>
+                    2. **100MB 内存硬限制**：提醒学员注意，MongoDB 聚合管道每个阶段默认享有 100MB 的内存。当处理海量数据集排序或分组时，一旦超出 100MB 会直接报错抛出内存溢出异常；<br/>
+                    3. **`allowDiskUse: true` 解决方案**：演示如何在聚合配置对象中开启 `allowDiskUse: true`，允许系统自动将中间结果溢写到磁盘临时文件中；<br/>
+                    下一个 Slide 20 将带大家学习如何使用 MongoDB Compass 可视化工具进行聚合管道的搭建与调试！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '20.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '18.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

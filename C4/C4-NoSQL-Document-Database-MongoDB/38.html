@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 38 - 分片键选型与数据分布策略 (Shard Keys & Data Distribution Strategies)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mongo: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            200: '#bbf7d0',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                            dark: '#001e2b',
+                            green: '#00ed64',
+                            forest: '#00684a',
+                            spring: '#13aa52'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 4 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-key text-purple-600"></i>
+                <span>Part 05 · 高可用复制集与分布式分片集群</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分片键选型与数据分布策略 (Shard Keys & Data Distribution)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-purple-800 mt-0.5 font-semibold">
+                Shard Key Selection Criteria, Ranged vs. Hashed Sharding, Write Bottlenecks & Jumbo Chunks Prevention
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Ranged vs Hashed) vs Right Card (Selection Golden Rules & Anti-Patterns) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Ranged vs Hashed Sharding (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-100 border border-purple-200 text-purple-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-shuffle"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">1. 两种核心分片策略：范围分片 (Ranged) 与哈希分片 (Hashed)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Ranged vs Hashed</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <!-- Ranged Sharding -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-0.5">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-arrow-down-up-across-line text-purple-600"></i>
+                                    ① 范围分片 (Ranged Sharding)
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 rounded font-bold">Range-based</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                根据分片键的取值范围将连续的文档切分为不同的 Chunks（如 $\text{MinKey} \sim 1000$ 存放在 Shard A，$1001 \sim 2000$ 存放在 Shard B）。<strong>优点</strong>：极利于范围查询（Range Queries），<code class="font-mono text-purple-950 bg-slate-100 px-1 rounded">mongos</code> 可直接精准路由到目标 Shard。
+                            </p>
+                        </div>
+
+                        <!-- Hashed Sharding -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-0.5">
+                            <div class="text-[9px] font-mono font-bold text-indigo-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-hashtag text-indigo-600"></i>
+                                    ② 哈希分片 (Hashed Sharding)
+                                </span>
+                                <span class="text-[7.5px] bg-indigo-50 text-indigo-700 px-1 rounded font-bold">MD5 Hashed</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                对分片键计算 MD5 哈希值并根据结果均匀分布到集群中。<strong>优点</strong>：彻底消除了单调递增键（如时间戳 `_id` 或自增 ID）导致的**写入热点瓶颈（Write Bottleneck）**，数据写入均匀打散。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>提示：哈希分片解决写入打散，但范围查询将退化为全分片广播 (Scatter-Gather)</span>
+                    <i class="fa-solid fa-circle-check text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Golden Rules & Anti-Patterns (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-shield-halved"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-indigo-950">2. 分片键选型的黄金三原则与反模式警示</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-200 text-indigo-900 font-mono text-[9px] font-bold">Selection Rules</span>
+                    </div>
+
+                    <!-- 3 Golden Rules Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-200 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-indigo-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-list-check text-indigo-600"></i>
+                            选型黄金三原则 (The Golden Three Rules)
+                        </div>
+                        <ul class="text-slate-600 space-y-0.5 leading-tight">
+                            <li>• **高基数性 (High Cardinality)**：分片键必须拥有尽可能多的不同取值（如 `userId`），避免基数过低导致无法细粒度切分 Chunks。</li>
+                            <li>• **低频修改性 (Low Frequency of Updates)**：分片键字段严禁频繁修改，因为修改分片键会导致文档在不同 Shard 间发生物理迁移。</li>
+                            <li>• **查询隔离性 (Query Isolation)**：尽量让高频业务查询包含分片键，使 `mongos` 能精准路由至单台 Shard，避免广播风暴。</li>
+                        </ul>
+                    </div>
+
+                    <!-- Anti-Pattern Warning Box -->
+                    <div class="p-2 rounded-xl bg-rose-50 border border-rose-200 space-y-1 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-rose-950 flex items-center gap-1 border-b border-rose-100 pb-0.5">
+                            <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                            反模式警示：单调递增分片键与巨型数据块 (Jumbo Chunks)
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            若选择以当前时间戳或自增 ID 作为**范围分片键**，所有新写入的数据将永远集中在最后一个 Chunk 中，导致<strong>单个 Shard 成为写入瓶颈</strong>，且无法继续分裂时会形成无法迁移的 <strong>Jumbo Chunk</strong>！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-900 font-bold flex items-center justify-between">
+                    <span>Part 05 进阶：科学的分片键选型是保障分布式集群线性扩展的生命线</span>
+                    <i class="fa-solid fa-flag-checkered text-indigo-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Footer Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">分片键工程启发 (Shard Key Engineering Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        分片键一经选定便无法直接修改（除非删除集合重新分片）。深入理解范围分片与哈希分片的权衡、高基数原则以及避免巨型数据块（Jumbo Chunks），是架构师设计高并发、大数据量分布式 MongoDB 集群的核心基本功。
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 38 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">38</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[95.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="37.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分片键选型与数据分布策略</span>
+            <a href="39.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="37.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="39.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解分片键选型与数据分布策略：</span>
+                    “向学员做解构说明：<br>
+                    1. **范围分片 (Ranged Sharding)**：适合范围查询，但单调递增键会导致写入热点；<br>
+                    2. **哈希分片 (Hashed Sharding)**：通过 MD5 哈希打散数据，完美解决写入热点，但范围查询会退化为广播；<br>
+                    3. **选型黄金三原则**：高基数、低频修改、查询隔离；警惕单调递增键导致的 Jumbo Chunks（巨型数据块）；<br>
+                    接下来我们将探讨**数据块 (Chunk) 的分裂与 Balancer 均衡迁移机制**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '39.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '37.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

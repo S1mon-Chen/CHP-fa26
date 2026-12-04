@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 31 - 三国应用：实体建模与 @Transient 非持久化绑定 (Sanguo App: Entity Modeling & @Transient Binding)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mongo: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            200: '#bbf7d0',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                            dark: '#001e2b',
+                            green: '#00ed64',
+                            forest: '#00684a',
+                            spring: '#13aa52'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 4 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-chess-rook text-purple-600"></i>
+                <span>Part 04 · 三国应用混合持久化工程实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                三国应用：实体建模与 `@Transient` 非持久化属性绑定
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-purple-800 mt-0.5 font-semibold">
+                Three Kingdoms Domain Model, MySQL JPA Entity (`General`) &amp; MongoDB Dynamic Equipment Document (`GeneralEquipment`)
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <div class="lg:col-span-6 rounded-2xl border border-sky-200 bg-sky-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-sky-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-sky-100 border border-sky-200 text-sky-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-database"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-sky-950">1. MySQL 核心档案实体：`General` (JPA 实体)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-mono text-[9px] font-bold">MySQL JPA Entity</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-700 font-sans leading-relaxed mb-1.5">
+                        在关系型 MySQL 中存储武将的基础身份、资金银两及君主归属，利用严格的 ACID 事务保护核心财务与阵营归属：
+                    </p>
+
+                    <!-- MySQL JPA Entity Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-sky-400 font-bold">// MySQL 关系型武将基础档案实体:</div>
+                        <div class="text-slate-300">@Entity</div>
+                        <div class="text-slate-300">@Table(name = <span class="text-amber-300">"t_general"</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-400">public class</span> <span class="text-amber-300">General</span> {</div>
+                        <div class="pl-3 text-slate-300">@Id</div>
+                        <div class="pl-3 text-slate-300">@GeneratedValue(strategy = GenerationType.IDENTITY)</div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> Long id;</div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> String name; <span class="text-slate-500">// 武将姓名 (如: 关羽)</span></div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> String kingdom; <span class="text-slate-500">// 阵营 (魏/蜀/吴)</span></div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> BigDecimal silver; <span class="text-slate-500">// 军饷银两 (强一致性)</span></div>
+                        <div class="text-slate-300">}</div>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-sky-100 space-y-1 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-sky-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-circle-info text-sky-600"></i>
+                            设计考量
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            武将的银两资金和阵营关系涉及强烈的财务审计与事务隔离，因此托管在 MySQL 的 InnoDB 存储引擎中。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-sky-200 text-[9.5px] font-mono text-sky-900 font-bold flex items-center justify-between">
+                    <span>MySQL 守护资金安全与阵营强关系关联</span>
+                    <i class="fa-solid fa-circle-check text-sky-600"></i>
+                </div>
+            </div>
+
+            <div class="lg:col-span-6 rounded-2xl border border-emerald-200 bg-emerald-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-emerald-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-leaf"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-emerald-950">2. MongoDB 动态装备文档与 `@Transient` 非持久化绑定</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-900 font-mono text-[9px] font-bold">MongoDB Document &amp; @Transient</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-700 font-sans leading-relaxed mb-1.5">
+                        在 MongoDB 中存储千变万化的武将动态装备与宝物属性（Schema-free）。通过 <code class="font-mono text-emerald-950 bg-slate-100 px-1 rounded">@Transient</code> 注解将跨库外键属性在文档中忽略：
+                    </p>
+
+                    <!-- MongoDB Document Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-emerald-400 font-bold">// MongoDB 动态装备文档实体 (支持多变宝物属性):</div>
+                        <div class="text-slate-300">@Document(collection = <span class="text-amber-300">"general_equipments"</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-400">public class</span> <span class="text-amber-300">GeneralEquipment</span> {</div>
+                        <div class="pl-3 text-slate-300">@Id <span class="text-indigo-300">private</span> String id;</div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> Long generalId; <span class="text-slate-500">// 关联 MySQL 的武将 ID (跨库逻辑外键)</span></div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> Map&lt;String, Object&gt; dynamicAttributes; <span class="text-slate-500">// 动态装备属性 (青龙偃月刀/赤兔马)</span></div>
+                        <div class="pl-3 text-slate-300"><span class="text-rose-400 font-bold">@Transient</span> <span class="text-slate-500">// ⚠️ 不持久化入 MongoDB 文档，仅在业务聚合时临时注入</span></div>
+                        <div class="pl-3 text-slate-300"><span class="text-indigo-300">private</span> General generalProfile;</div>
+                        <div class="text-slate-300">}</div>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-emerald-100 space-y-1 text-[8.5px] font-sans">
+                        <div class="flex items-center justify-between font-mono font-bold text-emerald-950 text-[9px] border-b border-emerald-100 pb-0.5">
+                            <span class="flex items-center gap-1">
+                                <i class="fa-solid fa-lightbulb text-emerald-600"></i>
+                                下一个 Slide 预告：分层 DAO 聚合实现
+                            </span>
+                            <span class="px-1 py-0.2 bg-emerald-100 text-emerald-800 text-[8px] rounded font-bold">Next: DAO Service</span>
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            如何在业务层将 MySQL 的武将档案与 MongoDB 的动态装备通过 <code class="font-mono text-emerald-950">generalId</code> 融合成完整的领域聚合根？下一个 Slide 将揭晓**分层 DAO 聚合实现**！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-emerald-200 text-[9.5px] font-mono text-emerald-900 font-bold flex items-center justify-between">
+                    <span>Part 04 架构实战：@Transient 完美解决了双引擎跨库对象组装时的冗余污染</span>
+                    <i class="fa-solid fa-flag-checkered text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">混合实体建模工程启发 (Polyglot Entity Modeling Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在混合持久化架构中，利用 `@Transient` 注解能够有效隔离不应落盘的关联实体对象，防止 Spring Data 在执行 BSON 序列化时陷入死循环或产生冗余嵌套字段。
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 31 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">31</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[77.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (30.html <- 31.html -> 32.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="30.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">三国应用：实体建模与 @Transient 绑定</span>
+            <a href="32.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="30.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="32.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解三国实战中的混合实体建模与 `@Transient`：</span>
+                    “向学员做解构说明：<br/>
+                    1. **领域模型拆分**：在三国应用实战中，武将的财务资金（银两 `silver`）和阵营归属（`kingdom`）属于强关系财务数据，存放在 MySQL 的 `General` JPA 实体中；而武将千变万化的动态装备宝物属性则存放在 MongoDB 的 `GeneralEquipment` 文档中；<br/>
+                    2. **`@Transient` 注解的作用**：解释在 MongoDB 文档实体中，如果我们需要在内存中把 MySQL 的武将基本档案与 MongoDB 的装备组装成一个完整的聚合根（Aggregate Root），可以通过 `@Transient` 将非持久化属性标注出来，指示 Spring Data 在进行 BSON 序列化落盘时将其忽略，避免污染数据库或引发反序列化死循环；<br/>
+                    下一个 Slide 32 将正式演示**分层 DAO 聚合实现**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '32.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '30.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

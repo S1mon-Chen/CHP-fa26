@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 27 - 数组条件精确匹配：$all 与 $elemMatch (Array Element Matching)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mongo: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            200: '#bbf7d0',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                            dark: '#001e2b',
+                            green: '#00ed64',
+                            forest: '#00684a',
+                            spring: '#13aa52'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 4 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-teal-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-list-check text-indigo-600"></i>
+                <span>Part 04 · 动态属性建模与多态数据演进</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                数组条件精确匹配：`$all` 与 `$elemMatch` 算子深度对比
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-indigo-800 mt-0.5 font-semibold">
+                Array Inclusion (`$all`), Single-Element Compound Criteria (`$elemMatch`) &amp; Subdocument Array Filtering
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: $all Operator for Array Inclusion (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-100 border border-indigo-200 text-indigo-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-check-double"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-indigo-950">1. `$all` 操作符：包含所有指定数组元素</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">$all Operator</span>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-indigo-100 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-indigo-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-circle-info text-indigo-600"></i>
+                            无视顺序的集合包含匹配 (Order-Independent Inclusion)
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            当我们需要查询某个数组字段**必须同时包含多个特定元素**（例如电影的 genres 题材数组必须同时包含 <code class="font-mono text-indigo-900 bg-slate-100 px-1 rounded">"Action"</code> 和 <code class="font-mono text-indigo-900 bg-slate-100 px-1 rounded">"Sci-Fi"</code>）时，使用 <code class="font-mono text-indigo-900 bg-slate-100 px-1 rounded">$all</code>。它与元素在数组中的物理前后顺序无关。
+                        </p>
+                    </div>
+
+                    <!-- $all Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[8px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1">
+                        <div class="text-indigo-400 font-bold">// 查询 genres 数组中同时包含 "Action" 与 "Sci-Fi" 的电影:</div>
+                        <div class="text-slate-300">db.movies.find({</div>
+                        <div class="pl-3 text-slate-300">genres: { <span class="text-cyan-300 font-bold">$all</span>: [ <span class="text-amber-300">"Action"</span>, <span class="text-amber-300">"Sci-Fi"</span> ] }</div>
+                        <div class="text-slate-300">});</div>
+                        
+                        <div class="text-slate-500 pt-1">// 等价于简化形式 (但 $all 表达力更强，常用于多值匹配):</div>
+                        <div class="text-slate-400">// db.movies.find({ genres: ["Action", "Sci-Fi"] }); // ⚠️ 注意：该简写要求完全等于该两元素数组！</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-900 font-bold flex items-center justify-between">
+                    <span>提示：`$all` 适用于基本数据类型数组的多值全包含检索</span>
+                    <i class="fa-solid fa-circle-check text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: $elemMatch Deep Dive & Comparison (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-teal-200 bg-teal-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-teal-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-teal-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-crosshairs"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-teal-950">2. `$elemMatch` 算子：内嵌对象数组的同元素多条件</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-teal-200 text-teal-900 font-mono text-[9px] font-bold">$elemMatch Detail</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-700 font-sans leading-relaxed mb-1.5">
+                        当内嵌对象数组（如商品规格 variants）中含有多个属性时，若直接编写普通查询，条件可能会分别匹配到数组中的不同元素。**`$elemMatch` 强制要求这些条件必须由数组中的同一个元素同时满足**：
+                    </p>
+
+                    <!-- $elemMatch Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-teal-400 font-bold">// 查询 variants 数组中存在某个规格项其 size 为 "XL" 且 quantity > 10:</div>
+                        <div class="text-slate-300">db.inventory.find({</div>
+                        <div class="pl-3 text-slate-300">variants: {</div>
+                        <div class="pl-6 text-slate-300"><span class="text-cyan-300 font-bold">$elemMatch</span>: { size: <span class="text-amber-300">"XL"</span>, quantity: { <span class="text-amber-300">$gt</span>: <span class="text-indigo-300">10</span> } }</div>
+                        <div class="pl-3 text-slate-300">}</div>
+                        <div class="text-slate-300">});</div>
+                    </div>
+
+                    <!-- Summary Box -->
+                    <div class="p-2 rounded-xl bg-white border border-teal-200 space-y-1 text-[8.5px] font-sans">
+                        <div class="flex items-center justify-between font-mono font-bold text-teal-950 text-[9px] border-b border-teal-100 pb-0.5">
+                            <span class="flex items-center gap-1">
+                                <i class="fa-solid fa-lightbulb text-teal-600"></i>
+                                `$all` 与 `$elemMatch` 核心辨析
+                            </span>
+                            <span class="px-1 py-0.2 bg-teal-100 text-teal-800 text-[8px] rounded font-bold">Key Difference</span>
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            `$all` 用于检查数组是否包含所有给定值（针对简单数组）；而 `$elemMatch` 用于检查内嵌对象数组中是否存在**同一个对象**同时满足多项过滤条件。两者的精准组合构成了 MongoDB 高级动态建模检索的基石！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-teal-200 text-[9.5px] font-mono text-teal-900 font-bold flex items-center justify-between">
+                    <span>Part 04 深入：数组条件精确匹配圆满完成</span>
+                    <i class="fa-solid fa-flag-checkered text-teal-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-indigo-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-indigo-900">数组匹配工程启发 (Array Matching Engineering Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        在半结构化文档模型中，数组字段极为常见。通过灵活使用 `$all`（全包含）和 `$elemMatch`（同元素多条件精确匹配），开发者能够精准穿透嵌套数组，编写出高性能且逻辑严密的查询语句。
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-indigo-200 text-indigo-800 font-bold">Slide 27 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <header></header>
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">27</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[67.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (26.html <- 27.html -> 28.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="26.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">数组条件精确匹配：$all 与 $elemMatch</span>
+            <a href="28.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="26.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="28.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员掌握 `$all` 与 `$elemMatch` 的区别：</span>
+                    “向学员做解构说明：<br/>
+                    1. **`$all` 操作符**：用于匹配包含所有指定元素的数组，无视顺序。例如 `genres: { $all: ["Action", "Sci-Fi"] }` 确保两项题材全部具备；<br/>
+                    2. **`$elemMatch` 操作符**：在上一页我们提到了它在多键索引中的作用，这里重点复习其逻辑语义。当查询内嵌对象数组（如商品多规格 variants）时，多个条件必须由**同一个数组元素**同时满足，而不是分散在不同元素中；<br/>
+                    接下来我们将步入 Part 04 的后半程与 Part 05！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '28.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '26.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

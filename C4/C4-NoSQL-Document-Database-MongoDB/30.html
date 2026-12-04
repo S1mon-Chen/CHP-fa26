@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 30 - 双引擎混合持久化架构：MySQL 与 MongoDB 协同 (Polyglot Persistence Architecture)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mongo: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            200: '#bbf7d0',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                            dark: '#001e2b',
+                            green: '#00ed64',
+                            forest: '#00684a',
+                            spring: '#13aa52'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 4 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-purple-600"></i>
+                <span>Part 04 · Spring Boot 混合持久化架构与三国工程实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                双引擎混合持久化架构：MySQL 与 MongoDB 职责分工协同 (Polyglot Persistence)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-purple-800 mt-0.5 font-semibold">
+                Polyglot Persistence Strategy, ACID Ledger vs. Schema-Free Attributes, Distributed Transactions &amp; Domain Separation
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Architectural Division of Labor (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-100 border border-purple-200 text-purple-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-scale-balanced"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">1. 混合持久化 (Polyglot Persistence) 职责分工矩阵</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Division of Labor</span>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-circle-info text-purple-600"></i>
+                            没有银弹：让对的引擎做对的事情 (Right Tool for the Right Job)
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            在复杂的企业级服务端系统中（如三国电商游戏应用），单一持久化存储无法完美应对所有场景。**混合持久化（Polyglot Persistence）** 架构主张按业务领域（Domain）将数据分流至最契合的存储引擎。
+                        </p>
+                    </div>
+
+                    <!-- Comparison Table -->
+                    <div class="overflow-x-auto rounded-xl border border-purple-200 bg-white">
+                        <table class="w-full text-left border-collapse font-sans text-[8px]">
+                            <thead>
+                                <tr class="border-b border-purple-200 bg-slate-50 font-mono text-[8px] text-slate-700">
+                                    <th class="py-1 px-1.5 font-bold text-purple-950">维度 / 引擎</th>
+                                    <th class="py-1 px-1.5 font-bold text-sky-800">MySQL (关系型引擎)</th>
+                                    <th class="py-1 px-1.5 font-bold text-emerald-800">MongoDB (文档型引擎)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 leading-tight">
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">核心存储域</td>
+                                    <td class="py-1 px-1.5 text-slate-600">强关系订单、资金账户、财务流水</td>
+                                    <td class="py-1 px-1.5 text-emerald-700 font-bold">动态装备属性、LBS 地理位置、行为日志</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">事务一致性</td>
+                                    <td class="py-1 px-1.5 text-sky-700 font-bold">完美支持严格 ACID (InnoDB 两阶段提交)</td>
+                                    <td class="py-1 px-1.5 text-slate-600">支持单文档原子及多文档 ACID 事务</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">模式演进 (Schema)</td>
+                                    <td class="py-1 px-1.5 text-rose-700">固化列结构 (`ALTER TABLE` 锁表)</td>
+                                    <td class="py-1 px-1.5 text-emerald-700 font-bold">模式自由 (Schema-Free 动态演变)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>提示：用 MySQL 守护账目资金安全，用 MongoDB 承载海量动态属性与流式检索</span>
+                    <i class="fa-solid fa-circle-check text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Polyglot Integration Flow & Code (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-diagram-project"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-indigo-950">2. Spring Boot 工程中的双数据源协同架构</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-200 text-indigo-900 font-mono text-[9px] font-bold">Spring Boot Polyglot</span>
+                    </div>
+
+                    <p class="text-[9.5px] text-slate-700 font-sans leading-relaxed mb-1.5">
+                        在 Spring Boot 工程中，通过配置多数据源与包扫描隔离（`@EnableJpaRepositories` vs `@EnableMongoRepositories`），实现两个独立持久化生态的无缝共存：
+                    </p>
+
+                    <!-- Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-indigo-400 font-bold">// Spring Boot 双持久化架构包扫描配置示例:</div>
+                        <div class="text-slate-300">@Configuration</div>
+                        <div class="text-slate-300">@EnableJpaRepositories(basePackages = <span class="text-amber-300">"com.example.mysql.repo"</span>)</div>
+                        <div class="text-slate-300">@EnableMongoRepositories(basePackages = <span class="text-amber-300">"com.example.mongo.repo"</span>)</div>
+                        <div class="text-slate-300"><span class="text-indigo-400">public class</span> <span class="text-amber-300">PolyglotPersistenceConfig</span> {</div>
+                        <div class="pl-3 text-slate-500">// 自动装配 MySQL DataSource 与 MongoTemplate 实例</div>
+                        <div class="text-slate-300">}</div>
+                    </div>
+
+                    <div class="p-2 rounded-xl bg-white border border-indigo-200 space-y-1 text-[8.5px] font-sans">
+                        <div class="flex items-center justify-between font-mono font-bold text-indigo-950 text-[9px] border-b border-indigo-100 pb-0.5">
+                            <span class="flex items-center gap-1">
+                                <i class="fa-solid fa-lightbulb text-indigo-600"></i>
+                                下一个 Slide 预告：三国应用混合持久化实战
+                            </span>
+                            <span class="px-1 py-0.2 bg-indigo-100 text-indigo-800 text-[8px] rounded font-bold">Next: Three Kingdoms</span>
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            如何在一个微服务应用中同时操作 MySQL 存储武将基本档案与订单，并用 MongoDB 存储动态武将装备与战报轨迹？下一个 Slide 将正式为您带来**三国应用混合持久化实战**！
+                        </p>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-900 font-bold flex items-center justify-between">
+                    <span>Part 04 架构展开：混合持久化是现代高并发系统设计的必由之路</span>
+                    <i class="fa-solid fa-flag-checkered text-indigo-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">混合持久化工程启发 (Polyglot Persistence Architecture Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        混合持久化架构打破了“一刀切”的传统思维。通过将强一致性要求高的财务账目托付给 MySQL，将高频迭代、多变属性的数据托管给 MongoDB，开发者能够完美兼顾系统的强一致性与极高的扩展灵活性。
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 30 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">30</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[75.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (29.html <- 30.html -> 31.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="29.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">双引擎混合持久化架构：MySQL 与 MongoDB 协同</span>
+            <a href="31.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="29.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="31.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解双引擎混合持久化（Polyglot Persistence）架构：</span>
+                    “向学员做解构说明：<br/>
+                    1. **为什么需要混合持久化**：在现代企业级系统中没有银弹。强关系的资金账目、订单必须要用 MySQL 的严格 ACID 事务来守护；而面对千变万化的动态属性、地理空间坐标与非结构化日志，MySQL 的固化表结构和 EAV 模式会捉襟见肘，此时必须引入 MongoDB；<br/>
+                    2. **职责划分矩阵**：明确 MySQL 负责财务、核心状态与强关系关联；MongoDB 负责动态扩展、LBS、高并发写入和半结构化对象；<br/>
+                    3. **Spring Boot 多数据源包扫描隔离**：演示如何通过 `@EnableJpaRepositories` 与 `@EnableMongoRepositories` 在同一个 Spring Boot 工程中完美并行两个持久化生态；<br/>
+                    下一个 Slide 31 将正式进入**三国应用混合持久化实战案例**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '31.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '29.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
