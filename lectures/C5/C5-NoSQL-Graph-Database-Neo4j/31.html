@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 31 - GraphRAG 端到端核心架构与工作流管道 (GraphRAG End-to-End Workflow Pipeline)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        graph: {
+                            50: '#f5f3ff',
+                            100: '#ede9fe',
+                            200: '#ddd6fe',
+                            500: '#8b5cf6',
+                            600: '#7c3aed',
+                            700: '#6d28d9',
+                            800: '#5b21b6',
+                            900: '#4c1d95',
+                            dark: '#0f0728',
+                            purple: '#7c3aed',
+                            indigo: '#4f46e5'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 5 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-emerald-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-emerald-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-sitemap text-emerald-600"></i>
+                <span>Part 04 · AI 时代：知识图谱与 GraphRAG 智能问答底座</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                GraphRAG 端到端核心架构与工作流管道 (`GraphRAG Pipeline & Architecture`)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-emerald-900 mt-0.5 font-semibold">
+                Text Ingestion, LLM Triple Extraction, Community Summarization, Vector-Graph Hybrid Retrieval & Context Injection
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Column (Indexing Pipeline) vs Right Column (Retrieval & Generation Pipeline) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: GraphRAG Indexing Pipeline (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-emerald-200 bg-emerald-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-emerald-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-database"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-emerald-950">1. GraphRAG 离线索引构建管道 (Indexing Pipeline)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-mono text-[9px] font-bold">Offline Build</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <!-- Step 1 & 2: Chunking & Extraction -->
+                        <div class="p-2 rounded-xl bg-white border border-emerald-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-emerald-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-file-lines text-emerald-600"></i>
+                                    步骤 ① ~ ②：文本切块与 LLM 实体关系三元组抽取
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-50 text-emerald-800 px-1 rounded font-bold font-mono">Extraction</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                将海量私有企业文档（PDF、Markdown、数据库记录）切分为合理尺寸的 Text Chunks。利用大语言模型（如 GPT-4）进行并行批处理，从每个 Chunk 中精准提取出**实体（Entities）、关系（Relationships）及属性描述**。
+                            </p>
+                        </div>
+
+                        <!-- Step 3 & 4: Resolution & Community Detection -->
+                        <div class="p-2 rounded-xl bg-white border border-emerald-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-emerald-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-people-group text-emerald-600"></i>
+                                    步骤 ③ ~ ④：实体消歧、图谱落盘与社群层级摘要
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-50 text-emerald-800 px-1 rounded font-bold font-mono">Louvain Summary</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                将抽取的实体与关系通过 <code class="font-mono text-emerald-900 bg-slate-100 px-1 rounded">MERGE</code> 落盘至 Neo4j 中。随后运行 GDS Louvain 社区发现算法将全图划分为多个社群（Communities），并让 LLM 针对每个社群生成<strong>宏观层级社群摘要（Community Reports）</strong>。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Flow Diagram Description Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-emerald-400 font-bold">// 离线索引构建流水线数据流:</div>
+                        <div class="text-slate-300">[ 原始私有文档 ] ──► [ Text Chunks ] ──► [ LLM 三元组抽取 ] ──► [ Neo4j 落盘 ] ──► [ Louvain 社群摘要生成 ]</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-emerald-200 text-[9.5px] font-mono text-emerald-900 font-bold flex items-center justify-between">
+                    <span>提示：离线索引将非结构化文本彻底转化为具备拓扑层级的结构化知识底座</span>
+                    <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: GraphRAG Online Retrieval & Generation Pipeline (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-magnifying-glass"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">2. GraphRAG 在线检索与生成管道 (Online Retrieval)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-200 text-purple-900 font-mono text-[9px] font-bold">Online Execution</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <!-- Step 1 & 2: Intent & Hybrid Search -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-200 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-bolt text-purple-600"></i>
+                                    步骤 ① ~ ②：用户意图解析与双路混合检索
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 rounded font-bold font-mono">Hybrid Search</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                接收用户自然语言提问（如：“关羽所用兵器的制造者是谁？”）。系统一方面通过向量相似度检索（Vector Search）召回相关原始段落，另一方面通过图遍历与实体识别（Graph Traversal）召回 1~3 跳结构化邻居子图。
+                            </p>
+                        </div>
+
+                        <!-- Step 3 & 4: Context Injection & LLM Generation -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-wand-magic-sparkles text-purple-600"></i>
+                                    步骤 ③ ~ ④：结构化子图上下文注入与 LLM 精准生成
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 rounded font-bold font-mono">Prompt Injection</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                将召回的高置信度子图三元组、社群摘要与原始段落拼装注入 System Prompt。大模型在具备严密逻辑骨架的结构化上下文引导下，输出零幻觉、可溯源的精准专业回答。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Flow Diagram Description Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-purple-400 font-bold">// 在线检索与生成流水线数据流:</div>
+                        <div class="text-slate-300">[ 用户提问 ] ──► [ 意图解析 & 实体识别 ] ──► [ 图遍历 + 向量混合检索 ]</div>
+                        <div class="pl-52 text-slate-300">│</div>
+                        <div class="text-slate-300">[ LLM 最终精准回答 ] ◄── [ 注入高置信度结构化子图上下文 ] ◄──────┘</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>Part 04 核心：双路混合检索将向量的模糊相似与图谱的确定性推理完美结合</span>
+                    <i class="fa-solid fa-flag-checkered text-purple-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Footer Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-emerald-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-emerald-950">GraphRAG 架构工程启发 (GraphRAG Workflow Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        GraphRAG 并非取代向量 RAG，而是通过“离线图谱构建 + 在线图向量混合召回”，弥补了纯文本切块在多跳逻辑推理上的天然缺陷。下一个 Slide 32 将深入探讨**LLM 驱动的非结构化文本实体与关系三元组提取实战**！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-emerald-200 text-emerald-900 font-bold">Slide 31 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls (30.html <- 31.html -> 32.html) -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">31</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-emerald-600 h-full w-[77.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls -->
+        <div class="flex items-center space-x-3">
+            <a href="30.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">GraphRAG 端到端工作流管道 (Workflow Pipeline)</span>
+            <a href="32.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="30.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="32.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-emerald-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <span class="font-bold text-emerald-900 block mb-1">🎯 引导学员掌握 GraphRAG 的端到端核心工作流管道：</span>
+                    “向学员做深入解构说明：<br/>
+                    1. **离线索引构建管道 (Indexing Pipeline)**：<br/>
+                    - 第一步：文档切块（Text Chunks）；<br/>
+                    - 第二步：利用 LLM 批量提取出实体（Entities）、关系（Relationships）与属性三元组；<br/>
+                    - 第三步：实体消歧并落盘至 Neo4j；<br/>
+                    - 第四步：运行 GDS Louvain 社区发现算法，生成宏观层级社群摘要（Community Reports）；<br/>
+                    2. **在线检索与生成管道 (Online Retrieval)**：<br/>
+                    - 用户提问后，系统进行意图解析，并同时触发向量相似度检索与图遍历多跳子图召回（双路混合检索）；<br/>
+                    - 将高置信度结构化子图、社群摘要与原始文本拼装注入 System Prompt，引导 LLM 生成零幻觉的高精度回答；<br/>
+                    3. **引出下文**：下一个 Slide 32 将深入讲解**LLM 驱动的非结构化文本实体与关系三元组提取实战**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '32.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '30.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

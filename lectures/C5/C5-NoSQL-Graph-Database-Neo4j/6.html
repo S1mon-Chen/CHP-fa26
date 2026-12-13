@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 06 - 原生图存储物理记录布局 (Record-Based Physical Storage Engine: Node &amp; Rel Stores)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        graph: {
+                            50: '#f5f3ff',
+                            100: '#ede9fe',
+                            200: '#ddd6fe',
+                            500: '#8b5cf6',
+                            600: '#7c3aed',
+                            700: '#6d28d9',
+                            800: '#5b21b6',
+                            900: '#4c1d95',
+                            dark: '#0f0728',
+                            purple: '#7c3aed',
+                            indigo: '#4f46e5'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 5 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-hard-drive text-purple-600"></i>
+                <span>Part 01 · 图模型演进与关系存储瓶颈</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                原生图存储物理记录布局 (Record-Based Physical Storage Engine)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-purple-800 mt-0.5 font-semibold">
+                Node Record (15B), Relationship Record (34B), Fixed-Length File Offsets &amp; Dual Doubly Linked Rings
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Node Record Structure (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-100 border border-purple-200 text-purple-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-circle-nodes"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">1. 节点记录物理布局 (`neostore.nodestore.db`)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">15 Bytes Fixed</span>
+                    </div>
+
+                    <!-- Node Record Byte Breakdown Table -->
+                    <div class="overflow-x-auto rounded-xl border border-purple-200 bg-white mb-1.5">
+                        <table class="w-full text-left border-collapse font-sans text-[8px]">
+                            <thead>
+                                <tr class="border-b border-purple-200 bg-slate-50 font-mono text-[8px] text-slate-700">
+                                    <th class="py-1 px-1.5 font-bold text-purple-950">字节偏移</th>
+                                    <th class="py-1 px-1.5 font-bold text-purple-950">大小</th>
+                                    <th class="py-1 px-1.5 font-bold text-indigo-900">物理字段定义 (Field Definition)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 leading-tight">
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Byte 0</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">1 Byte</td>
+                                    <td class="py-1 px-1.5 text-purple-700 font-bold"><code class="font-mono bg-purple-50 px-1 rounded">inUse</code> 标志位 (0x01 表示在用，0x00 表示回收删除)</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Byte 1 ~ 4</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">4 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-indigo-600">firstRelId</strong>：首条相邻关系的物理记录 ID 指针</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Byte 5 ~ 8</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">4 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-amber-600">nextPropId</strong>：首个挂载属性记录的物理 ID 指针</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Byte 9 ~ 13</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">5 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-cyan-600">labelsField</strong>：内嵌 Label 掩码或动态标签文件指针</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Byte 14</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">1 Byte</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-slate-600">extraFlags</strong>：高位扩展指针与状态扩展标志</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Offset Formula Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed">
+                        <div class="text-purple-400 font-bold">// 节点文件物理寻址公式 (Node Physical Address Calculation):</div>
+                        <div class="text-slate-300">$$\text{File\_Offset} = \text{Node\_ID} \times 15 \text{ Bytes}$$</div>
+                        <div class="text-slate-400">例：访问 Node ID 200 $\implies$ 物理偏移 = $200 \times 15 = 3000\text{ 字节}$，CPU 瞬时定位目标内存页！</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>提示：定长记录使得节点寻址无需任何索引，计算时间复杂度恒为 $\mathcal{O}(1)$</span>
+                    <i class="fa-solid fa-circle-check text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Relationship Record Structure (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-link"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-indigo-950">2. 关系记录物理布局 (`neostore.relationshipstore.db`)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-200 text-indigo-900 font-mono text-[9px] font-bold">34 Bytes Fixed</span>
+                    </div>
+
+                    <!-- Relationship Record Byte Breakdown Table -->
+                    <div class="overflow-x-auto rounded-xl border border-indigo-200 bg-white mb-1.5">
+                        <table class="w-full text-left border-collapse font-sans text-[8px]">
+                            <thead>
+                                <tr class="border-b border-indigo-200 bg-slate-50 font-mono text-[8px] text-slate-700">
+                                    <th class="py-1 px-1.5 font-bold text-indigo-950">字段分类</th>
+                                    <th class="py-1 px-1.5 font-bold text-indigo-950">大小</th>
+                                    <th class="py-1 px-1.5 font-bold text-purple-900">物理指针功能解析 (Pointer Semantics)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 leading-tight">
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">inUse &amp; Nodes</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">9 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><code class="font-mono bg-indigo-50 px-1 rounded">inUse</code>(1B) + <strong class="text-purple-700">firstNodeId</strong>(4B) + <strong class="text-indigo-700">secondNodeId</strong>(4B)</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Rel Type &amp; Props</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">8 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-amber-700">relationshipType</strong>(4B) + <strong class="text-cyan-700">nextPropId</strong>(4B 边属性指针)</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">First Node Rel Chain</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">8 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-indigo-600">firstPrevRelId</strong>(4B) + <strong class="text-indigo-600">firstNextRelId</strong>(4B)（起点双向链表）</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">Second Node Rel Chain</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">8 Bytes</td>
+                                    <td class="py-1 px-1.5 text-slate-700"><strong class="text-purple-600">secondPrevRelId</strong>(4B) + <strong class="text-purple-600">secondNextRelId</strong>(4B)（终点双向链表）</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-1 px-1.5 font-mono text-slate-800 font-bold">flags</td>
+                                    <td class="py-1 px-1.5 text-slate-600 font-mono">1 Byte</td>
+                                    <td class="py-1 px-1.5 text-slate-700">方向指示位 (firstInChain / firstIsSource 标志位)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Dual Double-Linked Ring Diagram Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-purple-400 font-bold">// 物理双向双链表环 (Dual Doubly Linked List Mechanism):</div>
+                        <div class="text-slate-300">每条 34B 关系记录同时嵌入到两个独立的环中：</div>
+                        <div class="pl-4 text-cyan-300">① 起点 Node A 的关联边环：[PrevRelA] $\leftarrow$ <strong>Rel 1</strong> $\rightarrow$ [NextRelA]</div>
+                        <div class="pl-4 text-amber-300">② 终点 Node B 的关联边环：[PrevRelB] $\leftarrow$ <strong>Rel 1</strong> $\rightarrow$ [NextRelB]</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-900 font-bold flex items-center justify-between">
+                    <span>Part 01 深入：双向双链表设计赋予了图数据库零成本逆向回溯与双向遍历能力</span>
+                    <i class="fa-solid fa-flag-checkered text-indigo-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Footer Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">物理存储引擎工程启发 (Storage Engine Physical Layout Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        15 字节定长节点、34 字节定长关系记录以及双向双链表指针体系，构成了 Neo4j 无索引邻接在物理磁盘与操作系统页缓存上的坚实基石。下一个 Slide 07 将探讨在图数据库建模中的黄金最佳实践与常见反模式！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 06 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">06</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[15.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls -->
+        <div class="flex items-center space-x-3">
+            <a href="5.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">原生图存储物理记录布局 (Record-Based Physical Storage Engine)</span>
+            <a href="7.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="5.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="7.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员深入掌握 Neo4j 的字节级物理记录布局：</span>
+                    “向学员做解构说明：<br/>
+                    1. **节点记录文件 (`neostore.nodestore.db`)**：<br/>
+                    - 单个记录固定为 **15 字节**：包含使用位 `inUse` (1B)、第一条关系指针 `firstRelId` (4B)、首个属性指针 `nextPropId` (4B)、标签存储字段 `labelsField` (5B) 以及扩展标志 `extraFlags` (1B)；<br/>
+                    - 计算物理文件偏移：$\text{NodeID} \times 15$，完全无需遍历索引树即可通过内存映射瞬间定位！<br/>
+                    2. **关系记录文件 (`neostore.relationshipstore.db`)**：<br/>
+                    - 单个关系记录固定为 **34 字节**；<br/>
+                    - 核心在于双向双链表：它既持有起点节点 A 的前一条/后一条关系指针（`firstPrevRelId` / `firstNextRelId`），又持有终点节点 B 的前一条/后一条关系指针（`secondPrevRelId` / `secondNextRelId`）；<br/>
+                    3. **工程优势**：这种设计使得任一节点都能以极小代价沿着自己的环遍历所有关联关系，并支持双向秒级遍历；<br/>
+                    4. **引出下文**：下一个 Slide 07 将深入探讨图数据库建模的最佳实践与常见反模式！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '7.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '5.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 05 - Neo4j 架构与无索引邻接物理原理 (Neo4j Architecture &amp; Index-Free Adjacency)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        graph: {
+                            50: '#f5f3ff',
+                            100: '#ede9fe',
+                            200: '#ddd6fe',
+                            500: '#8b5cf6',
+                            600: '#7c3aed',
+                            700: '#6d28d9',
+                            800: '#5b21b6',
+                            900: '#4c1d95',
+                            dark: '#0f0728',
+                            purple: '#7c3aed',
+                            indigo: '#4f46e5'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 5 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-microchip text-purple-600"></i>
+                <span>Part 01 · 图模型演进与关系存储瓶颈</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Neo4j 架构与无索引邻接物理原理 (Neo4j Architecture &amp; Index-Free Adjacency)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-purple-800 mt-0.5 font-semibold">
+                Native Graph Storage Engine, Fixed-Length Record Files, Pointer Chasing &amp; Constant-Time Traversal $\mathcal{O}(k)$
+            </p>
+        </div>
+
+        <!-- Content Grid: Left Card (Native Storage Engine) vs Right Card (Index-Free Adjacency Mechanism) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Native Graph Storage Engine (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-100 border border-purple-200 text-purple-700 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-database"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">1. Neo4j 原生图存储物理架构 (Native Graph Storage)</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[9px] font-bold">Native Storage</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-0.5">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                                <i class="fa-solid fa-file-code text-purple-600"></i>
+                                原生图存储 vs. 非原生图包装 (Native vs. Non-Native)
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                非原生图数据库（如在 HBase/Cassandra 上包装图层）在底层依然依赖全局主键索引映射，无法摆脱网络 I/O 延迟；而 Neo4j 采用自研的<strong>定长物理记录存储引擎（Record-Based Layout）</strong>，在磁盘底层直接固化网状拓扑。
+                            </p>
+                        </div>
+
+                        <!-- Storage files breakdown -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span>核心底层定长物理文件结构</span>
+                                <span class="text-[8px] text-purple-700 bg-purple-50 px-1 rounded font-mono font-semibold">Fixed-Length Files</span>
+                            </div>
+                            <ul class="text-slate-600 space-y-1 leading-tight">
+                                <li class="flex items-start gap-1">
+                                    <span class="text-purple-600 font-bold">•</span>
+                                    <span><code class="font-mono text-purple-900 bg-slate-100 px-1 rounded font-bold">neostore.nodestore.db</code>：节点记录（Node Record）。固定为 <strong>15 字节</strong>（使用位、首条关系指针 ID、首个属性指针 ID、Label 存储）。</span>
+                                </li>
+                                <li class="flex items-start gap-1">
+                                    <span class="text-indigo-600 font-bold">•</span>
+                                    <span><code class="font-mono text-indigo-900 bg-slate-100 px-1 rounded font-bold">neostore.relationshipstore.db</code>：关系记录（Rel Record）。固定为 <strong>34 字节</strong>（起点 Node ID、终点 Node ID、关系类型指针、双向双链表指针）。</span>
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <!-- Offset calculation box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-1 text-slate-200 border border-slate-800 leading-relaxed">
+                        <div class="text-purple-400 font-bold">// 定长文件实现极速 $O(1)$ 磁盘直接寻址:</div>
+                        <div class="text-slate-300">物理文件偏移量 (Offset) = <span class="text-amber-300">NodeID</span> $\times$ <span class="text-cyan-300">RecordSize (15 字节)</span>；无需扫描任何索引树，瞬时定位磁盘扇区！</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>提示：定长记录设计实现了无锁高速页面缓存与内存映射 (mmap)</span>
+                    <i class="fa-solid fa-circle-check text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Index-Free Adjacency Mechanics (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-indigo-200 bg-indigo-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-indigo-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-link"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-indigo-950">2. 无索引邻接 (Index-Free Adjacency) 核心机制</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-200 text-indigo-900 font-mono text-[9px] font-bold">Index-Free</span>
+                    </div>
+
+                    <!-- Concept Breakdown Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-200 space-y-1 mb-1.5 text-[8.5px] font-sans">
+                        <div class="text-[9px] font-mono font-bold text-indigo-950 flex items-center gap-1 border-b border-slate-100 pb-0.5">
+                            <i class="fa-solid fa-bolt text-indigo-600"></i>
+                            物理指针“顺藤摸瓜”跳跃 (Pointer Chasing)
+                        </div>
+                        <p class="text-slate-600 leading-tight">
+                            <strong>无索引邻接</strong>指的是：节点直接持有其相邻关系记录的<strong>物理内存/磁盘偏移量指针</strong>，关系记录又双向持有起点与终点的直接指针。遍历关联节点时，系统不需要重新检索全局 B-Tree 索引，而是顺着内存指针直接连续跳跃。
+                        </p>
+                    </div>
+
+                    <!-- Dual Double-Linked List Diagram Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto mb-1.5">
+                        <div class="text-purple-400 font-bold">// 关系存储的双向双链表物理拓扑 (Double-Linked Ring):</div>
+                        <div class="text-slate-300">[Node A (15B)] ──► <span class="text-indigo-400">FirstRelID Pointer</span> ──► [Rel 1 (34B)]</div>
+                        <div class="pl-16 text-slate-400">├── Origin: Node A | Target: Node B</div>
+                        <div class="pl-16 text-cyan-300">├── Next Rel for A (起点下一关系指针) ──► [Rel 2 (34B)]</div>
+                        <div class="pl-16 text-amber-300">└── Next Rel for B (终点下一关系指针) ──► [Rel 3 (34B)]</div>
+                    </div>
+
+                    <!-- Complexity Formula Comparison Box -->
+                    <div class="p-2 rounded-xl bg-white border border-indigo-200 space-y-1 text-[8.5px] font-sans">
+                        <div class="flex items-center justify-between font-mono font-bold text-indigo-950 text-[9px] border-b border-slate-100 pb-0.5">
+                            <span>遍历性能本质鸿沟 (Complexity Disparity)</span>
+                            <span class="px-1 py-0.2 bg-purple-100 text-purple-800 text-[8px] rounded font-bold">RDBMS vs Neo4j</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2 pt-0.5 font-mono text-[8px]">
+                            <div class="p-1 rounded bg-rose-50 border border-rose-200 text-rose-900">
+                                <strong>RDBMS 全局索引:</strong><br/>
+                                $\mathcal{O}(k \cdot \log N)$<br/>
+                                <span class="text-[7.5px] text-slate-600">受全库总数据量 $N$ 拖累</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900">
+                                <strong>Neo4j 无索引邻接:</strong><br/>
+                                $\mathcal{O}(k)$ 常数级<br/>
+                                <span class="text-[7.5px] text-slate-600">仅取决于局部度数 $k$，与 $N$ 无关！</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-indigo-200 text-[9.5px] font-mono text-indigo-900 font-bold flex items-center justify-between">
+                    <span>Part 01 深入：无索引邻接是图数据库实现万亿级关系毫秒穿透的根本源泉</span>
+                    <i class="fa-solid fa-flag-checkered text-indigo-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Footer Callout Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-purple-200 bg-purple-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-purple-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-purple-900">图存储底层工程启发 (Graph Storage Engineering Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        Neo4j 通过 15 字节节点记录、34 字节关系记录的定长文件与双向双链表指针，将全局索引查找降维为局部指针跳跃。下一个 Slide 06 将深入探讨图存储物理记录布局的详细字段构成与寻址演练！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-purple-200 text-purple-800 font-bold">Slide 05 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Controls -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">05</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[12.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls -->
+        <div class="flex items-center space-x-3">
+            <a href="4.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Neo4j 架构与无索引邻接物理原理 (Architecture &amp; Index-Free Adjacency)</span>
+            <a href="6.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="4.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="6.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员掌握 Neo4j 的原生存储与无索引邻接物理原理：</span>
+                    “向学员做深入原理解构：<br/>
+                    1. **原生图存储引擎 (Native Graph Storage)**：<br/>
+                    - 对比非原生包装（如在 HBase 上套图层，每次遍历仍要查二级索引）与 Neo4j 原生定长物理记录存储的区别；<br/>
+                    - 强调定长文件设计（Node 15B，Relationship 34B），系统根据 `ID * RecordSize` 即可瞬间以 $O(1)$ 计算出物理磁盘或页缓存的内存地址；<br/>
+                    2. **无索引邻接 (Index-Free Adjacency)**：<br/>
+                    - 这是图数据库的核心杀手锏。每个节点记录直接持有首条关系的物理指针，关系记录双向持有起点与终点的上下关系指针（双向双链表环）；<br/>
+                    - 关系遍历演变为纯粹的内存指针跳跃（Pointer Chasing），遍历复杂度仅为 $\mathcal{O}(k)$（$k$ 为节点局部邻居数），与全网规模 $N$（哪怕全图有 100 亿个节点）完全无关；<br/>
+                    3. **引出下文**：下一个 Slide 06 将深入剖析节点与关系存储文件的字节级物理记录布局与寻址过程！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '6.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '4.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

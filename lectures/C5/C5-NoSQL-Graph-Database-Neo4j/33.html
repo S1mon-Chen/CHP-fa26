@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 33 - Neo4j 向量索引与图谱一体化存储 (Neo4j Vector Index & Integrated Graph-Vector Storage)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        graph: {
+                            50: '#f5f3ff',
+                            100: '#ede9fe',
+                            200: '#ddd6fe',
+                            500: '#8b5cf6',
+                            600: '#7c3aed',
+                            700: '#6d28d9',
+                            800: '#5b21b6',
+                            900: '#4c1d95',
+                            dark: '#0f0728',
+                            purple: '#7c3aed',
+                            indigo: '#4f46e5'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 5 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-emerald-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-emerald-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-database text-emerald-600"></i>
+                <span>Part 04 · AI 时代：知识图谱与 GraphRAG 智能问答底座</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Neo4j 原生向量索引与图谱一体化存储 (`Neo4j Vector Index`)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-emerald-900 mt-0.5 font-semibold">
+                Native Vector Indexing, HNSW/Cosine Similarity, Embedding Properties on Nodes &amp; Unified Graph-Vector Persistence
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Native Vector Index Syntax & Metrics (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-emerald-200 bg-emerald-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-emerald-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-square-root-variable"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-emerald-950">1. Neo4j 原生向量索引建索引语法与相似度度量</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-mono text-[9px] font-bold">Vector Index</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-emerald-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-emerald-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-shapes text-emerald-600"></i>
+                                    在图数据库中直接建立高维浮点嵌入索引
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-50 text-emerald-800 px-1 rounded font-bold font-mono">HNSW Engine</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                Neo4j 5.11+ 原生引入了向量索引支持（基于 HNSW 算法）。开发者可以直接在节点属性中存储高维浮点向量（如 OpenAI <code class="font-mono text-emerald-900 bg-slate-100 px-1 rounded">text-embedding-3-small</code> 的 1536 维数组），并通过 Cypher 直接创建向量索引，彻底打破了传统“图存图、向量存 Milvus”的双系统架构壁垒。
+                            </p>
+                        </div>
+
+                        <!-- Vector Index Cypher Snippet -->
+                        <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                            <div class="text-emerald-400 font-bold">// 生产级 Neo4j 原生向量索引创建与查询 Cypher:</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">CREATE VECTOR INDEX</span> chunk_vector_idx <span class="text-indigo-400 font-bold">FOR</span> (c:<span class="text-amber-300">Chunk</span>) <span class="text-indigo-400 font-bold">ON</span> (c.embedding)</div>
+                            <div class="text-slate-300">OPTIONS {indexConfig: {</div>
+                            <div class="pl-3 text-slate-300">`vector.dimensions`: <span class="text-amber-300">1536</span>,</div>
+                            <div class="pl-3 text-slate-300">`vector.similarity_function`: <span class="text-emerald-300">'cosine'</span></div>
+                            <div class="text-slate-300">}}</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-emerald-200 text-[9.5px] font-mono text-emerald-900 font-bold flex items-center justify-between">
+                    <span>提示：原生向量索引支持 cosine、euclidean 等多种高精度相似度计算</span>
+                    <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Unified Graph-Vector Storage Architecture (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-database"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">2. 图向量一体化存储的架构优势与 `db.index.vector.queryNodes`</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-200 text-purple-900 font-mono text-[9px] font-bold">Unified Storage</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-purple-200 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-bolt text-purple-600"></i>
+                                    单数据库事务一致性与极简微服务架构
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 rounded font-bold font-mono">Single Transaction</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                在传统架构中，由于图数据库与向量数据库分离，开发者需要维护复杂的分布式两阶段事务来保证实体与嵌入向量的同步。图向量一体化存储将文本 Chunk 节点、实体节点、关系边以及嵌入向量统一封装在同一个 Neo4j 实例中，在<strong>同一个 ACID 事务</strong>中完成原子落盘！
+                            </p>
+                        </div>
+
+                        <!-- Vector Query Cypher Snippet -->
+                        <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                            <div class="text-purple-400 font-bold">// 使用 db.index.vector.queryNodes 进行向量相似度召回:</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">CALL</span> db.index.vector.<span class="text-cyan-300 font-bold">queryNodes</span>(<span class="text-emerald-300">'chunk_vector_idx'</span>, <span class="text-amber-300">5</span>, $queryEmbedding)</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">YIELD</span> node <span class="text-indigo-400 font-bold">AS</span> chunk, score</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">RETURN</span> chunk.text <span class="text-indigo-400">AS</span> 原始段落, score <span class="text-indigo-400">AS</span> 向量相似度;</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>Part 04 核心：图向量一体化存储消除了异构系统间的数据同步延迟与分布式事务复杂度</span>
+                    <i class="fa-solid fa-flag-checkered text-purple-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-emerald-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-emerald-950">一体化存储工程启发 (Integrated Vector-Graph Architecture Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        Neo4j 原生向量索引（HNSW）与属性图存储的有机融合，为 GraphRAG 提供了完美的单一数据底座。下一个 Slide 34 将深入探讨**图拓扑遍历与向量相似度双路混合检索机制**！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-emerald-200 text-emerald-900 font-bold">Slide 33 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">33</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-emerald-600 h-full w-[82.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls -->
+        <div class="flex items-center space-x-3">
+            <a href="32.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Neo4j 向量索引与图谱一体化存储 (Vector Index)</span>
+            <a href="34.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="32.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="34.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-emerald-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <span class="font-bold text-emerald-900 block mb-1">🎯 引导学员掌握 Neo4j 原生向量索引与图谱一体化存储：</span>
+                    “向学员做深入解构说明：<br/>
+                    1. **原生向量索引能力**：Neo4j 5.11+ 原生引入基于 HNSW 算法的向量索引，支持直接将高维浮点嵌入存储为节点属性，并支持 cosine 或 euclidean 相似度度量；<br/>
+                    2. **图向量一体化存储优势**：彻底打破了以往‘图存 Neo4j、向量存 Milvus/Pinecone’的双系统隔阂，在同一个 ACID 事务中完成实体、关系与嵌入向量的原子落盘，免去了分布式两阶段事务的痛苦；<br/>
+                    3. **`db.index.vector.queryNodes`**：演示如何通过 Cypher 一行代码直接调用向量相似度召回；<br/>
+                    4. **引出下文**：下一个 Slide 34 将正式讲解**图拓扑遍历与向量相似度双路混合检索机制**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '34.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '32.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 32 - LLM 驱动的非结构化文本实体与关系三元组提取实战 (Entity-Relation Triple Extraction with LLM)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        graph: {
+                            50: '#f5f3ff',
+                            100: '#ede9fe',
+                            200: '#ddd6fe',
+                            500: '#8b5cf6',
+                            600: '#7c3aed',
+                            700: '#6d28d9',
+                            800: '#5b21b6',
+                            900: '#4c1d95',
+                            dark: '#0f0728',
+                            purple: '#7c3aed',
+                            indigo: '#4f46e5'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Bar -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 5 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-emerald-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-emerald-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-wand-magic-sparkles text-emerald-600"></i>
+                <span>Part 04 · AI 时代：知识图谱与 GraphRAG 智能问答底座</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                LLM 驱动的非结构化文本实体与关系三元组提取实战 (`Triple Extraction`)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-emerald-900 mt-0.5 font-semibold">
+                Prompt Engineering for Triple Extraction, Schema Alignment, JSON Mode Output &amp; Neo4j Bulk Ingestion
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Prompt Engineering & JSON Mode (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-emerald-200 bg-emerald-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-emerald-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-file-code"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-emerald-950">1. LLM 三元组提取 Prompt 工程与结构化 JSON 模式</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-mono text-[9px] font-bold">Prompt Design</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-emerald-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-emerald-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-bullseye text-emerald-600"></i>
+                                    零样本与少样本三元组提取提示词设计
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-50 text-emerald-800 px-1 rounded font-bold font-mono">JSON Mode</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                利用大语言模型的强大语义理解能力，要求其从切片文本中精准抽取出 <code class="font-mono text-emerald-900 bg-slate-100 px-1 rounded">(Subject, Predicate, Object)</code> 三元组，并严格通过 <code class="font-mono text-emerald-900 bg-slate-100 px-1 rounded">response_format={"type": "json_object"}</code> 模式输出标准 JSON，消除格式解析崩溃。
+                            </p>
+                        </div>
+
+                        <!-- Prompt Snippet Box -->
+                        <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                            <div class="text-emerald-400 font-bold">// 生产级三元组提取系统提示词 (System Prompt):</div>
+                            <div class="text-slate-300">You are an expert knowledge graph builder. Extract entities and relationships from the input text.</div>
+                            <div class="text-slate-300">Return a JSON object with keys <span class="text-amber-300">"entities"</span> (name, type, description) and <span class="text-amber-300">"relationships"</span> (subject, predicate, object).</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-emerald-200 text-[9.5px] font-mono text-emerald-900 font-bold flex items-center justify-between">
+                    <span>提示：通过强制约束 Schema 规范可确保抽取的实体和谓词高度对齐</span>
+                    <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: Python/Java Pipeline & Neo4j Ingestion (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-database"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">2. 抽取结果解析与 Neo4j 批量幂等落盘实战</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-200 text-purple-900 font-mono text-[9px] font-bold">Bulk Ingestion</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <div class="p-2 rounded-xl bg-white border border-purple-200 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-code text-purple-600"></i>
+                                    使用 Cypher `UNWIND` 批量幂等落盘
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 rounded font-bold font-mono">UNWIND Batch</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                将 LLM 提取的 JSON 列表通过参数化传递给后端服务，利用 Cypher 的 <code class="font-mono text-purple-950 bg-slate-100 px-1 rounded">UNWIND</code> 语法进行高速、幂等的图谱落盘。
+                            </p>
+                        </div>
+
+                        <!-- Cypher Code Snippet -->
+                        <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                            <div class="text-purple-400 font-bold">// 生产级三元组批量落盘 Cypher 模版:</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">UNWIND</span> $triplets <span class="text-indigo-400 font-bold">AS</span> t</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">MERGE</span> (s:<span class="text-amber-300">Entity</span> {name: t.subject})</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">MERGE</span> (o:<span class="text-amber-300">Entity</span> {name: t.object})</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">CALL</span> apoc.create.relationship(s, t.predicate, {}, o) <span class="text-indigo-400 font-bold">YIELD</span> rel</div>
+                            <div class="text-slate-300"><span class="text-indigo-400 font-bold">RETURN count</span>(rel);</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>Part 04 核心：LLM 赋能非结构化文本自动化构建高精度知识图谱</span>
+                    <i class="fa-solid fa-flag-checkered text-purple-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-emerald-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-emerald-950">知识抽取工程启发 (Extraction Pipeline Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        通过 Prompt 工程与 JSON Mode 约束，大模型能够将浩瀚的私有非结构化文档精准转化为结构化三元组，为 GraphRAG 提供了源源不断的知识泉源。下一个 Slide 33 将探讨**Neo4j 向量索引与图谱一体化存储**！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-emerald-200 text-emerald-900 font-bold">Slide 32 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">32</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-emerald-600 h-full w-[80.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls -->
+        <div class="flex items-center space-x-3">
+            <a href="31.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">LLM 驱动的实体关系三元组提取 (Triple Extraction)</span>
+            <a href="33.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="31.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="33.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-emerald-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <span class="font-bold text-emerald-900 block mb-1">🎯 引导学员掌握 LLM 驱动的三元组提取与批量落盘：</span>
+                    “向学员做深入解构说明：<br/>
+                    1. **Prompt 工程与 JSON Mode**：讲解如何通过精细的 System Prompt 约束大模型输出符合图谱 Schema 的标准 JSON 格式（包含 `entities` 与 `relationships`）；<br/>
+                    2. **Cypher UNWIND 批量落盘**：介绍如何将提取出的三元组列表通过参数化传递给 Neo4j，利用 `UNWIND` 和 `APOC` 插件实现毫秒级的高速幂等图谱构建；<br/>
+                    3. **引出下文**：下一个 Slide 33 将深入讲解**Neo4j 向量索引与图谱一体化存储**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- JavaScript Controls -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '33.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '31.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 24 - 中心性算法：PageRank 网页排名与网络节点影响力评估 (PageRank Centrality)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        graph: {
+                            50: '#f5f3ff',
+                            100: '#ede9fe',
+                            200: '#ddd6fe',
+                            500: '#8b5cf6',
+                            600: '#7c3aed',
+                            700: '#6d28d9',
+                            800: '#5b21b6',
+                            900: '#4c1d95',
+                            dark: '#0f0728',
+                            purple: '#7c3aed',
+                            indigo: '#4f46e5'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-amber-500 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 5 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-amber-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-amber-100/30 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-purple-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-ranking-star text-amber-600"></i>
+                <span>Part 03 · 高级图算法与企业级网络分析</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                中心性算法：PageRank 网页排名与网络节点影响力评估 (`gds.pageRank`)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-amber-900 mt-0.5 font-semibold">
+                Random Walk on Markov Chains, Damping Factor ($\alpha=0.85$), Power Iteration Convergence &amp; GDS Scalable Execution
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-1">
+            
+            <!-- Left Column: Mathematical Principles & Random Walk (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-amber-200 bg-amber-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-amber-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-square-root-variable"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-amber-950">1. PageRank 数学原理与马尔可夫随机游走</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[9px] font-bold">Math Core</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <!-- Core Intuition -->
+                        <div class="p-2 rounded-xl bg-white border border-amber-100 space-y-0.5">
+                            <div class="text-[9px] font-mono font-bold text-amber-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-arrows-to-dot text-amber-600"></i>
+                                    传递性信任与投票权重哲学 (Recursive Voting Paradigm)
+                                </span>
+                                <span class="text-[7.5px] bg-amber-50 text-amber-800 px-1 rounded font-bold font-mono">Intuition</span>
+                            </div>
+                            <p class="text-slate-600 leading-tight">
+                                节点的权威度不仅取决于指向它的前驱节点数量，更取决于<strong>投出引荐票的节点自身的权威度</strong>。一个来自超级名将（如刘备、诸葛亮）的单条引荐边，其权重远高于数十个无名小卒的关联。
+                            </p>
+                        </div>
+
+                        <!-- Mathematical Formula & Damping Factor -->
+                        <div class="p-2 rounded-xl bg-white border border-amber-100 space-y-1">
+                            <div class="text-[9px] font-mono font-bold text-amber-950 border-b border-slate-100 pb-0.5 flex items-center justify-between">
+                                <span>PageRank 经典转移迭代公式：</span>
+                                <span class="font-mono text-amber-700 text-[8px] font-bold">Power Iteration</span>
+                            </div>
+                            <div class="py-1 px-2 rounded-lg bg-slate-50 border border-slate-200 text-center font-serif text-[10.5px] text-slate-800">
+                                $$PR(u) = \frac{1 - \alpha}{N} + \alpha \sum_{v \in \mathcal{B}_u} \frac{PR(v)}{L(v)}$$
+                            </div>
+                            <div class="space-y-0.5 text-slate-700 text-[7.5px] font-mono">
+                                <div>• $\alpha$ (阻尼系数，默认 <strong>0.85</strong>)：用户顺着出边继续游走的概率。</div>
+                                <div>• $\frac{1-\alpha}{N}$ (瞬移概率)：消除 Dead Ends (无出度死端) 与 Spider Traps (环形自锁)。</div>
+                                <div>• $\mathcal{B}_u$：所有指向节点 $u$ 的前驱集合；$L(v)$：节点 $v$ 的外出度总数。</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Convergence Status Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-amber-400 font-bold">// 幂迭代法 (Power Iteration) 矩阵收敛条件:</div>
+                        <div class="text-slate-300">每一轮迭代更新状态向量：$\mathbf{p}^{(k+1)} = \mathbf{M} \mathbf{p}^{(k)}$</div>
+                        <div class="text-slate-300">当 $\max_i |p_i^{(k+1)} - p_i^{(k)}| < \text{tolerance } (10^{-5})$ 或 $k = \text{maxIterations}$ 时终止。</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-amber-200 text-[9.5px] font-mono text-amber-900 font-bold flex items-center justify-between">
+                    <span>提示：阻尼系数 $\alpha$ 保证了马尔可夫链的遍历性与收敛唯一性</span>
+                    <i class="fa-solid fa-circle-check text-amber-600"></i>
+                </div>
+            </div>
+
+            <!-- Right Column: GDS PageRank Syntax & Sanguo Case Study (6 cols) -->
+            <div class="lg:col-span-6 rounded-2xl border border-purple-200 bg-purple-50/20 p-3.5 soft-shadow flex flex-col justify-between space-y-2">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 mb-1.5 border-b border-purple-200">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-6 h-6 rounded-lg bg-purple-600 text-white flex items-center justify-center text-xs">
+                                <i class="fa-solid fa-terminal"></i>
+                            </span>
+                            <h3 class="text-xs font-mono font-bold text-purple-950">2. GDS PageRank 调用实战与三国人物影响力排行</h3>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded bg-purple-200 text-purple-900 font-mono text-[9px] font-bold">gds.pageRank</span>
+                    </div>
+
+                    <div class="space-y-1.5 text-[8.5px] font-sans">
+                        <!-- Mode Comparison: Stream vs Write -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-200 space-y-0.5">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 flex items-center justify-between border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1">
+                                    <i class="fa-solid fa-sliders text-purple-600"></i>
+                                    核心运行参数配置 (Config Parameters)
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 rounded font-bold font-mono">GDS 2.x API</span>
+                            </div>
+                            <div class="grid grid-cols-2 gap-1 text-[7.5px] font-mono text-slate-700 pt-0.5">
+                                <div class="bg-slate-50 p-1 rounded border border-purple-100">
+                                    <strong class="text-purple-700">maxIterations: 20</strong><br/>
+                                    最大迭代轮数，防止病态图无限耗时。
+                                </div>
+                                <div class="bg-slate-50 p-1 rounded border border-indigo-100">
+                                    <strong class="text-indigo-700">dampingFactor: 0.85</strong><br/>
+                                    经典阻尼常数，兼顾游走与瞬移。
+                                </div>
+                                <div class="bg-slate-50 p-1 rounded border border-emerald-100">
+                                    <strong class="text-emerald-700">tolerance: 0.00001</strong><br/>
+                                    早停阈值，精度满足即提前收敛退出。
+                                </div>
+                                <div class="bg-slate-50 p-1 rounded border border-amber-100">
+                                    <strong class="text-amber-700">writeProperty: 'pr'</strong><br/>
+                                    落盘模式下写回主库的浮点属性名。
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Industry Applications -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-100 space-y-0.5">
+                            <div class="text-[9px] font-mono font-bold text-purple-950 border-b border-slate-100 pb-0.5">
+                                企业级核心落地场景 (Industry Use Cases):
+                            </div>
+                            <div class="space-y-0.5 text-slate-700 text-[8px]">
+                                <div>• **社交网络**：KOL 关键意见领袖挖掘、超级节点影响力扩散打分。</div>
+                                <div>• **金融反欺诈**：可疑资金流动网络中核心洗钱中转账户（Money Mules）识别。</div>
+                                <div>• **智能搜索引擎**：全网文档/知识图谱实体全局权威度先验静态分（Static Rank）。</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Cypher Code Block -->
+                    <div class="p-2 rounded-xl bg-slate-900 font-mono text-[7.5px] space-y-0.5 text-slate-200 border border-slate-800 leading-relaxed overflow-x-auto">
+                        <div class="text-purple-400 font-bold">// 1. 流式运行 PageRank 挖掘三国 Top 5 最具影响力人物:</div>
+                        <div class="text-slate-300"><span class="text-indigo-400 font-bold">CALL</span> gds.pageRank.<span class="text-cyan-300 font-bold">stream</span>(<span class="text-emerald-300">'sanguoSocialGraph'</span>, {</div>
+                        <div class="pl-3 text-slate-300">maxIterations: <span class="text-amber-300">20</span>, dampingFactor: <span class="text-amber-300">0.85</span></div>
+                        <div class="text-slate-300">})</div>
+                        <div class="text-slate-300"><span class="text-indigo-400 font-bold">YIELD</span> nodeId, score</div>
+                        <div class="text-slate-300"><span class="text-indigo-400 font-bold">RETURN</span> gds.util.asNode(nodeId).name <span class="text-indigo-400 font-bold">AS</span> 核心名将, <span class="text-cyan-300 font-bold">round</span>(score, <span class="text-amber-300">4</span>) <span class="text-indigo-400 font-bold">AS</span> 影响力得分</div>
+                        <div class="text-slate-300"><span class="text-indigo-400 font-bold">ORDER BY</span> 影响力得分 <span class="text-purple-400 font-bold">DESC LIMIT</span> <span class="text-amber-300">5</span>;</div>
+                        <div class="text-slate-500">// 诸葛亮、刘备、曹操以极高 PageRank 稳居榜首！</div>
+                    </div>
+                </div>
+
+                <div class="pt-1 border-t border-purple-200 text-[9.5px] font-mono text-purple-900 font-bold flex items-center justify-between">
+                    <span>Part 03 核心：PageRank 是将复杂网络拓扑降维为一维影响力标量的权威算法</span>
+                    <i class="fa-solid fa-flag-checkered text-purple-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full rounded-xl border border-amber-200 bg-amber-50/60 p-2.5 flex items-center justify-between gap-4 mt-1">
+            <div class="flex items-center gap-3">
+                <div class="w-7 h-7 rounded-lg bg-amber-700 flex items-center justify-center text-white shrink-0 text-xs font-bold">
+                    <i class="fa-solid fa-graduation-cap"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-mono font-bold text-amber-950">中心性算法工程启发 (PageRank Centrality Architectural Insight)</h4>
+                    <p class="text-xs text-slate-700">
+                        PageRank 巧妙结合马尔可夫链稳态分布，消除了局部度数作弊偏差。下一个 Slide 25 将深入对比另外两类核心中心性度量——<strong>介数中心性（Betweenness Centrality）与度中心性（Degree Centrality）</strong>！
+                    </p>
+                </div>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+                <span class="px-2.5 py-1 rounded bg-white border border-amber-200 text-amber-900 font-bold">Slide 24 / 40</span>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">24</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-amber-600 h-full w-[60.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls (23.html <- 24.html -> 25.html) -->
+        <div class="flex items-center space-x-3">
+            <a href="23.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">PageRank 节点重要性评估 (gds.pageRank)</span>
+            <a href="25.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="23.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-amber-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="25.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-amber-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-amber-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-amber-50 border border-amber-200">
+                    <span class="font-bold text-amber-900 block mb-1">🎯 引导学员掌握 PageRank 核心原理与 GDS 调用：</span>
+                    “向学员做解构说明：<br/>
+                    1. **PageRank 的核心数学直觉**：<br/>
+                    - 节点重要性由‘谁指向它’决定，而非单纯的连接数量；<br/>
+                    - 来自一个高权威节点的投票价值远大于几十个低质量外链；<br/>
+                    2. **公式与阻尼系数 $\alpha$ 的物理意义**：<br/>
+                    - 重点讲解 $\alpha = 0.85$ 的随机游走模型：85% 概率顺着现有拓扑链路继续跳跃，15% 概率发生随机瞬移（Teleportation），这数学上保证了马尔可夫链的不可约性与非周期性，完美规避了死胡同（Dead Ends）与自环蜘蛛陷阱（Spider Traps）；<br/>
+                    3. **GDS 2.x 工程调用范式**：<br/>
+                    - 结合 `CALL gds.pageRank.stream('sanguoSocialGraph', {...})` 讲解流式返回；<br/>
+                    - 演示三国人物网络中诸葛亮、刘备、曹操由于处于核心枢纽和高权重连接汇聚点，计算得出的 PageRank 处于绝对领先地位；<br/>
+                    4. **引出下文**：下一个 Slide 25 将深入探讨另外两类经典的中心性算法——**介数中心性（Betweenness Centrality）与度中心性（Degree Centrality）**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '25.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '23.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
