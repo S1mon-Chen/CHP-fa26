@@ -5,7 +5,7 @@ import { useCart } from '../context/useCart'
 import { useAuth } from '../context/useAuth'
 import { readBook } from '../services/bookService'
 
-export default function BookDetailPage() {
+export default function BookDetailPage({ backLabel = '返回书架' }) {
   const { currentBook, backToHome } = useBooks()
   const { currentUser, setIsLoginModalOpen } = useAuth()
   const { addToCart } = useCart()
@@ -43,7 +43,7 @@ export default function BookDetailPage() {
   }
   const book = reply?.status === 200 ? reply.body : null
   return <section className="product">
-    <Button onClick={backToHome}>返回书架</Button>
+    <Button onClick={backToHome}>{backLabel}</Button>
     <h2>{currentBook.title}</h2>
     {book ? <><p>{book.author} · {currentBook.category}</p>
       <p className="product-price">¥{Number(book.price).toFixed(2)}</p><p>库存 <b>{book.stock}</b> 本</p>

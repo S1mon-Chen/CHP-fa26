@@ -17,6 +17,7 @@ import SuccessModal from './components/SuccessModal'
 
 // 导入页面
 import HomePage from './pages/HomePage'
+import RecommendationsPage from './pages/RecommendationsPage'
 import BookDetailPage from './pages/BookDetailPage'
 import OrdersPage from './pages/OrdersPage'
 import StatisticsPage from './pages/StatisticsPage'
@@ -35,12 +36,14 @@ function AppContent({ currentPage, setCurrentPage }) {
   // 根据当前页面和状态渲染不同的内容
   const renderContent = () => {
     if (showDetail) {
-      return <BookDetailPage />
+      return <BookDetailPage backLabel={currentPage === 'recommendations' ? '返回好友在读' : '返回书架'} />
     }
 
     switch (currentPage) {
       case 'home':
         return <HomePage />
+      case 'recommendations':
+        return <RecommendationsPage />
       case 'orders':
         return <OrdersPage />
       case 'statistics':

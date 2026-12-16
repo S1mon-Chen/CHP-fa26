@@ -28,6 +28,10 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
   const openCart = () => {
     setIsCartModalOpen(true);
   };
+  const recommendations = {
+    key: 'recommendations', label: '好友在读',
+    onClick: () => { setCurrentPage('recommendations'); setShowDetail(false); setIsMenuOpen(false); }
+  };
 
   return (
     <AntHeader className="app-header">
@@ -61,6 +65,7 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
             selectedKeys={[currentPage]}
             items={[
               { key: 'home', label: '图书商城', onClick: () => { setCurrentPage('home'); setShowDetail(false); } },
+              recommendations,
               { key: 'orders', label: '订单列表', onClick: () => { setCurrentPage('orders'); setShowDetail(false); } },
               ...(currentUser?.role === 'ADMIN' ? [{ key: 'statistics', label: '销量统计', onClick: () => { setCurrentPage('statistics'); setShowDetail(false); } }] : []),
               ...(currentUser && currentUser.role === 'ADMIN' ? [{ key: 'dashboard', label: '管理员Dashboard', onClick: () => { setCurrentPage('dashboard'); setShowDetail(false); } }] : []),
@@ -126,6 +131,7 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
           className="mobile-nav-menu"
           items={[
             { key: 'home', label: '图书商城', onClick: () => { setCurrentPage('home'); setShowDetail(false); setIsMenuOpen(false); } },
+            recommendations,
             { key: 'orders', label: '订单列表', onClick: () => { setCurrentPage('orders'); setShowDetail(false); setIsMenuOpen(false); } },
             ...(currentUser?.role === 'ADMIN' ? [{ key: 'statistics', label: '销量统计', onClick: () => { setCurrentPage('statistics'); setShowDetail(false); setIsMenuOpen(false); } }] : []),
             ...(currentUser && currentUser.role === 'ADMIN' ? [{ key: 'dashboard', label: '管理员Dashboard', onClick: () => { setCurrentPage('dashboard'); setShowDetail(false); setIsMenuOpen(false); } }] : []),

@@ -1,7 +1,10 @@
 package com.bookstore.repository;
 
+import com.bookstore.entity.Order;
 import com.bookstore.entity.OrderItem;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -12,7 +15,9 @@ import java.util.List;
  */
 @Repository
 public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
-    
+    @Query("select distinct i.bookId from OrderItem i where i.order.userId = :userId and i.order.status <> :cancelled")
+    List<Long> orderedBookIds(@Param("userId") Long userId, @Param("cancelled") Order.Status cancelled);
+
     /**
      * 根据订单ID查找订单项
      * @param orderId 订单ID

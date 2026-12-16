@@ -13,6 +13,18 @@ bash start.sh
 
 打开 [本机电子书店](http://127.0.0.1:5173/)。访客可以检索和查看图书。购买时使用 `student` / `bookstore-demo-2026` 登录，也可以注册自己的读者账号。Ctrl+C 或 `bash stop.sh` 停止本项目。账户、订单、库存和快照保存在专用 MySQL 卷中。启动脚本会为已有卷执行增量迁移。
 
+## 好友在读（作业 10）
+
+登录 `student`，打开导航栏的“好友在读”。初始书单依次为《活着》《艺术的故事》《置身事内》《乡土中国》。点击封面进入详情页，可以从详情页返回书单。书城启动后，执行 `bash verify.sh 10` 可只读核对登录、推荐排序和图书详情。
+
+启动脚本通过 Bolt 执行 [图谱初始化脚本](infra/neo4j/init.cypher)。图数据保存在 Neo4j 专用卷里。打开 [Neo4j Browser](http://127.0.0.1:7474/browser/)，连接 `bolt://127.0.0.1:7687`。本地演示用户名为 `neo4j`，初始密码为 `bookstore-graph-2026`，首次启动前可通过环境变量 `NEO4J_PASSWORD` 覆盖。运行以下语句即可查看图谱。
+
+```cypher
+MATCH p = (:User)-[:FRIEND_OF|PURCHASED]->() RETURN p;
+```
+
+[推荐接口](store/src/main/java/com/bookstore/recommendation/)使用当前登录名查询图中的好友和购书样本，同一位好友对每本书只计一次。书城还会排除当前用户在 MySQL 中尚未取消的订单所含的书。新订单不会自动写入好友样本。[推荐页面](frontend/src/pages/RecommendationsPage.jsx)通过 `GET /api/recommend/books` 获取书单。可对照[图谱](evidence/10-neo4j.png)、[路径与人数](evidence/10-query.png)、[书单](evidence/10-recommendations.png)和[详情](evidence/10-detail.png)。
+
 ## 用一次购物走完答辩
 
 1. **逛书架，演示复合索引（作业 8）。** 在“图书商城”选择“计算机”和“50–100 元”。结果数和当前页都来自 MySQL。在书架下方展开“查看本次检索的执行计划”，点“执行 EXPLAIN”。比较当前筛选的 type、key、rows 和 Extra。分页先通过 (category, price) 索引取书号，再取当前页的商品信息；对照查询使用 IGNORE INDEX。[检索截图](evidence/08-explain.png)

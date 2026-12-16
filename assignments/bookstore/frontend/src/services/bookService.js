@@ -1,3 +1,9 @@
+import api from './api'
+
+export function recommendedBooks(options) {
+  return api.get('/recommend/books', options)
+}
+
 export async function searchBooks(filters, options = {}) {
   const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== undefined))
   const res = await fetch('/api/books?' + params, options)

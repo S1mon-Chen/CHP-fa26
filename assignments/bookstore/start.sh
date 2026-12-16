@@ -37,6 +37,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 docker compose up -d --wait --wait-timeout 180
+docker compose exec -T neo4j sh -c 'exec cypher-shell -a bolt://localhost:7687 -u neo4j -p "${NEO4J_AUTH#*/}"' < infra/neo4j/init.cypher
 python3 - <<'PY'
 import socket, time
 for _ in range(90):
@@ -81,7 +82,7 @@ for url in ['http://127.0.0.1:18081/health', 'http://127.0.0.1:18082/health', 'h
 PY
 echo "$$" > logs/launcher.pid
 echo '电子书店 http://127.0.0.1:5173/  ·  另开终端执行 bash verify.sh'
-echo 'Ctrl+C 停止本项目服务和容器，MySQL 数据保留。'
+echo 'Neo4j Browser http://127.0.0.1:7474/browser/  ·  Ctrl+C 停止本项目，MySQL 和 Neo4j 数据保留。'
 while [[ ! -e "logs/stop-$$" ]]; do
   for pid in "${pids[@]}"; do kill -0 "$pid" 2>/dev/null || { echo '服务退出，请查看 logs/' >&2; exit 1; }; done
   sleep 2
