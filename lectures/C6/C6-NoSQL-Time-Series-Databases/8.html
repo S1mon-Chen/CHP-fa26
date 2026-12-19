@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 08 - 序列基数爆炸与 Schema 建模权衡 (High Cardinality Dilemma)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-rose/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-4">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-2">
+                <i class="fa-solid fa-bomb text-timeseries-600"></i>
+                <span>Part 01 终章 · 时序数据特征、业务场景与存储选型</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                序列基数爆炸与 Schema 建模权衡
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                High Cardinality Dilemma, OOM Crashes &amp; Four Golden Rules for TSDB Schema Design
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5 mb-2 flex-1">
+            
+            <div class="lg:col-span-6 flex flex-col h-full rounded-2xl border border-accent-rose/30 bg-accent-rose/5 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-4 border-b border-accent-rose/20">
+                    <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-skull-crossbones text-accent-rose"></i>
+                        序列基数危机 (Series Cardinality Crisis)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-accent-rose/10 border border-accent-rose/20 text-accent-rose font-mono text-[10px] font-bold">Mathematical Definition</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-around">
+                    
+                    <p class="text-xs text-slate-700 leading-relaxed">
+                        <strong>序列基数 (Series Cardinality)</strong> 是时序数据库中最致命的性能杀手。它是指全库中所有 Measurement 下所有唯一 Tag 键值组合的笛卡尔积总和。
+                    </p>
+
+                    <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-center my-3">
+                        <div class="text-sm md:text-base text-slate-800 font-serif overflow-x-auto whitespace-nowrap">
+                            $$\text{Cardinality} = \sum_{\text{measurements}} \prod_{i=1}^{k} |\text{Unique Tag Value}_i|$$
+                        </div>
+                    </div>
+
+                    <!-- Fatal Example Box -->
+                    <div class="bg-slate-900 p-4 rounded-xl border border-rose-500/50 shadow-lg relative overflow-hidden group">
+                        <div class="absolute right-0 top-0 w-1.5 h-full bg-rose-500"></div>
+                        <h4 class="text-xs font-bold text-white mb-2 flex items-center gap-2">
+                            <i class="fa-solid fa-triangle-exclamation text-rose-500"></i>
+                            基数爆炸反面教材：将 User ID 设为 Tag
+                        </h4>
+                        <div class="space-y-1.5 text-[11px] font-mono text-slate-300">
+                            <div class="flex justify-between"><span>Measurement:</span> <span class="text-accent-cyan">api_request</span></div>
+                            <div class="flex justify-between"><span>Tag 1 (service):</span> <span class="text-slate-400">10 种</span></div>
+                            <div class="flex justify-between"><span>Tag 2 (host):</span> <span class="text-slate-400">100 台</span></div>
+                            <div class="flex justify-between font-bold text-rose-400 border-b border-slate-700 pb-1"><span>Tag 3 (user_id):</span> <span>10,000,000 个 (致命!)</span></div>
+                            <div class="flex justify-between pt-1 font-bold text-white"><span>总序列数 (Total Series):</span> <span class="text-rose-500 bg-rose-500/20 px-1 rounded">100 亿条！</span></div>
+                        </div>
+                    </div>
+
+                    <!-- OOM Explanation -->
+                    <div class="mt-4 flex gap-3 items-start">
+                        <div class="w-8 h-8 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-memory"></i>
+                        </div>
+                        <p class="text-[11px] text-slate-600 leading-relaxed">
+                            <strong>InfluxDB 1.x/2.x 的灾难</strong>：每一个 Series Key 在内存中都必须分配独立的 TSI 倒排索引条目。当基数超过数百万时，内存占用暴增，引发 JVM / Go Runtime Full GC，TSI 索引频繁从磁盘换页，最终导致服务 <strong>OOM (Out Of Memory) 崩溃退出</strong>。
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="lg:col-span-6 flex flex-col h-full rounded-2xl border border-emerald-200 bg-emerald-50/20 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-4 border-b border-emerald-200">
+                    <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-medal text-emerald-600"></i>
+                        生产环境 Schema 建模四大黄金准则
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-200 text-emerald-800 font-mono text-[10px] font-bold">Golden Rules</span>
+                </div>
+
+                <div class="flex-1 flex flex-col gap-3">
+                    
+                    <!-- Rule 1 -->
+                    <div class="group border border-slate-200 bg-white p-3.5 rounded-xl hover:border-rose-400 transition-colors flex gap-3">
+                        <div class="text-rose-500 mt-0.5 shrink-0"><i class="fa-solid fa-ban text-lg"></i></div>
+                        <div>
+                            <h4 class="text-xs font-bold text-slate-900 mb-1">Rule 1: 严禁将高唯一性数据设为 Tag</h4>
+                            <p class="text-[11px] text-slate-600 leading-snug">
+                                用户 ID (<code class="text-[10px] bg-slate-100 px-1 rounded">user_id</code>)、设备 UUID、订单号、甚至微秒时间戳，<strong>绝对不能设为 Tag，必须设为 Field！</strong>它们无需建立倒排索引。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Rule 2 -->
+                    <div class="group border border-slate-200 bg-white p-3.5 rounded-xl hover:border-emerald-400 transition-colors flex gap-3">
+                        <div class="text-emerald-500 mt-0.5 shrink-0"><i class="fa-solid fa-check-circle text-lg"></i></div>
+                        <div>
+                            <h4 class="text-xs font-bold text-slate-900 mb-1">Rule 2: 将高频过滤与分组字段设为 Tag</h4>
+                            <p class="text-[11px] text-slate-600 leading-snug">
+                                环境名（<code class="text-[10px] bg-slate-100 px-1 rounded">prod/dev</code>）、集群区名、机房节点、设备型号等<strong>低基数、离散且经常出现在 WHERE 与 GROUP BY 中的字段</strong>应建为 Tag。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Rule 3 -->
+                    <div class="group border border-slate-200 bg-white p-3.5 rounded-xl hover:border-amber-400 transition-colors flex gap-3">
+                        <div class="text-amber-500 mt-0.5 shrink-0"><i class="fa-solid fa-eraser text-lg"></i></div>
+                        <div>
+                            <h4 class="text-xs font-bold text-slate-900 mb-1">Rule 3: 避免在 Measurement 名称中编码元数据</h4>
+                            <p class="text-[11px] text-slate-600 leading-snug">
+                                不要建 <code class="text-[10px] bg-slate-100 px-1 rounded text-rose-600">cpu_host1</code>、<code class="text-[10px] bg-slate-100 px-1 rounded text-rose-600">cpu_host2</code> 这样的百千万张表；而应该统一建一张表 <code class="text-[10px] bg-slate-100 px-1 rounded text-emerald-600">cpu</code>，并添加低基数标签 <code class="text-[10px] bg-slate-100 px-1 rounded text-emerald-600">host=host1</code>。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Rule 4 (v3.0 Architecture preview) -->
+                    <div class="group border border-accent-cyan/40 bg-accent-cyan/5 p-3.5 rounded-xl hover:border-accent-cyan/80 transition-colors flex gap-3 relative overflow-hidden">
+                        <div class="absolute right-0 top-0 w-1 h-full bg-accent-cyan"></div>
+                        <div class="text-accent-cyan mt-0.5 shrink-0"><i class="fa-solid fa-rocket text-lg"></i></div>
+                        <div>
+                            <h4 class="text-xs font-bold text-slate-900 mb-1">Rule 4: InfluxDB 3.0 的架构解脱 (Arrow)</h4>
+                            <p class="text-[11px] text-slate-600 leading-snug">
+                                InfluxDB 3.0 抛弃了基于 TSI 倒排索引的旧架构，采用基于 <strong>Apache Arrow 与 Parquet</strong> 的纯列式存算分离。它依靠列块剪枝替代全局索引，<strong>彻底解除了高基数上限限制</strong>。
+                            </p>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">08</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[20.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="7.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">序列基数爆炸与 Schema 建模权衡 (Cardinality Dilemma)</span>
+            <a href="9.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="7.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="9.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解时序数据库的“阿喀琉斯之踵”——基数爆炸：</span>
+                    “向学员做解构说明：<br/>
+                    1. **什么是基数爆炸？**：在 InfluxDB 1.x/2.x 中，为了让按 Tag 查询非常快，引擎在内存中维护了一个巨大的 TSI 倒排索引树。如果有 1000 万个活跃用户，你把 `user_id` 作为 Tag，那么内存里就要维护 1000 万个时间序列！这会瞬间耗尽内存，导致节点 OOM 宕机。这是过去 8 年所有时序数据库开发者的噩梦。<br/>
+                    2. **建模保命军规**：<br/>
+                    - 凡是不可枚举的、动态增长极快的高唯一性字段（UUID、IP、订单号），只能作为 Field（盲存入列文件）。<br/>
+                    - 只有那些固定的、低基数的维度（如服务器节点、省份区域、错误码枚举）才能作为 Tag。<br/>
+                    3. **技术演进（承上启下）**：正是因为这个无解的物理瓶颈，InfluxDB 决定在 3.0 版本中“壮士断腕”，抛弃 TSM/TSI 引擎，全面拥抱 Rust 和 Apache Arrow！<br/>
+                    4. **引出下文**：下一个 Slide 09 我们将正式开启 Part 02，探秘 InfluxDB 的**底层存储引擎演进**历史！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '9.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '7.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

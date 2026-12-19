@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 14 - InfluxDB 3.0 如何彻底终结基数爆炸危机 (Overcoming Cardinality Limits in InfluxDB 3.0)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-rose/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-infinity text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                InfluxDB 3.0 如何彻底终结基数爆炸危机
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Unbounded Cardinality Architecture: From Inverted Index (TSI) Bottlenecks to Parquet Metadata Pruning
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Traditional TSI Dilemma vs 3.0 Architecture -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-scale-unbalanced text-accent-rose"></i>
+                        传统 TSM/TSI 困境 vs. 3.0 无上限基数引擎
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-mono text-[10px] font-bold">Paradigm Shift</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在 InfluxDB 1.x/2.x 中，倒排索引（TSI）强行将每个唯一 Tag 组合在内存与磁盘上建立映射。随着序列基数超过百万，索引体积膨胀导致 Full GC 频繁、写入阻塞甚至 OOM 宕机：
+                    </p>
+
+                    <!-- Comparison Table -->
+                    <div class="my-2 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[11px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-2.5 font-bold">架构维度</th>
+                                    <th class="p-2.5 font-mono text-rose-700 bg-rose-50/50">1.x / 2.x (TSM + TSI)</th>
+                                    <th class="p-2.5 font-mono text-timeseries-800 bg-timeseries-50/60">3.0 (Arrow + Parquet)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[10px]">
+                                <tr>
+                                    <td class="p-2 font-bold text-slate-700 font-sans">索引机制</td>
+                                    <td class="p-2 text-rose-600">强制构建 TSI 倒排索引</td>
+                                    <td class="p-2 font-bold text-emerald-700 bg-emerald-50/30">去索引化 (Index-Free) 列扫描</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-2 font-bold text-slate-700 font-sans">基数上限</td>
+                                    <td class="p-2 text-rose-600 font-bold">&lt; 1,000,000 (极易 OOM)</td>
+                                    <td class="p-2 font-bold text-emerald-700 bg-emerald-50/30">完全无上限 (Unbounded)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-2 font-bold text-slate-700 font-sans">字段约束</td>
+                                    <td class="p-2 text-slate-600">Tag/Field 严格二元对立</td>
+                                    <td class="p-2 text-slate-800">全字段一等公民 (SQL Column)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-2 font-bold text-slate-700 font-sans">高基数字段</td>
+                                    <td class="p-2 text-rose-600">禁止存放 user_id / trace_id</td>
+                                    <td class="p-2 font-bold text-emerald-700 bg-emerald-50/30">随意存储，支持高效过滤</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-2 font-bold text-slate-700 font-sans">硬件依赖</td>
+                                    <td class="p-2 text-slate-600">高 IOPS 昂贵本地 NVMe SSD</td>
+                                    <td class="p-2 text-slate-800">廉价对象存储 (S3 / MinIO)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[10px] text-slate-300 border border-slate-800">
+                        <div class="text-rose-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-triangle-exclamation mr-1"></i> 旧架构根本死因：</span>
+                            <span class="text-[9px] text-slate-400">Cartesian Product</span>
+                        </div>
+                        <p class="text-slate-400 leading-normal">
+                            $\text{Series Cardinality} = \prod_{i=1}^k |\text{Tag}_i|$。一旦将 <code>user_id</code> 或 <code>uuid</code> 放入 Tag，微服务百万请求将瞬间产生数百亿 Series Key，直接打爆内存！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: How 3.0 Solves It: Parquet Pruning & Vectorized Scans -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-filter-circle-xmark text-accent-cyan"></i>
+                        3.0 破局方案：Parquet 元数据剪枝与列存加速
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Metadata Pruning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        InfluxDB 3.0 抛弃了按每个 Series 物理建桶的传统理念，利用标准 <strong>Apache Parquet 文件的多级统计元数据</strong> 进行高效过滤：
+                    </p>
+
+                    <!-- 3-Tier Pruning Workflow Visual -->
+                    <div class="space-y-2 my-1.5 font-mono text-[10px]">
+                        <!-- Tier 1: File-Level Pruning -->
+                        <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-cyan-100 text-cyan-800 font-bold text-xs flex items-center justify-center shrink-0">1</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800 text-xs">文件级剪枝 (File Pruning)</span>
+                                    <span class="text-[9px] bg-cyan-50 text-cyan-700 px-1.5 py-0.5 rounded border border-cyan-200">Time & Partition Min/Max</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5 font-sans">查询时首先比对 Parquet Footer 中的时间跨度，直接剔除 95% 以上无关的历史文件。</p>
+                            </div>
+                        </div>
+
+                        <!-- Tier 2: Row Group & Dictionary Pruning -->
+                        <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-teal-100 text-teal-800 font-bold text-xs flex items-center justify-center shrink-0">2</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800 text-xs">行组字典过滤 (Row Group Dictionary)</span>
+                                    <span class="text-[9px] bg-teal-50 text-teal-700 px-1.5 py-0.5 rounded border border-teal-200">Dictionary Page Check</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5 font-sans">检查每个 Row Group 的字典编码页，若目标 <code>user_id</code> 不在字典中，直接跳过整个数据块。</p>
+                            </div>
+                        </div>
+
+                        <!-- Tier 3: SIMD Arrow Scan -->
+                        <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0">3</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800 text-xs">向量化内存命中 (SIMD In-Memory Scan)</span>
+                                    <span class="text-[9px] bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded border border-emerald-200">Arrow AVX-512 Scan</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5 font-sans">仅将命中的少量列加载至内存，利用 CPU SIMD 指令集每秒扫描数亿条记录。</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Takeaway Note -->
+                    <div class="p-2.5 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2.5">
+                        <i class="fa-solid fa-check-double text-emerald-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>工业级选型结论：</strong><br/>
+                            在 InfluxDB 3.0 中，开发者无需再为“该字段建 Tag 还是 Field”而纠结痛惜，<strong>像设计关系型数据库表一样自由设计 Schema</strong>，彻底释放工程生产力！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">14</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[35.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="13.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">InfluxDB 3.0 如何彻底终结基数爆炸危机</span>
+            <a href="15.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="13.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="15.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解“去索引化”与无上限基数的底层逻辑：</span>
+                    “向学员做深度教学剖析：<br/>
+                    1. **基数爆炸的历史梦魇**：在 Slide 08 中我们讲过基数爆炸。在 InfluxDB 1.x 和 2.x 中，只要业务开发人员不小心把 `user_id`、`order_id` 或 `trace_id` 写成了 Tag，TSI 倒排索引就会被数千万个 Series Key 撑爆，直接导致数据库挂死。这是时序数据库过去十年最大的痛点！<br/>
+                    2. **3.0 是怎么解决的？——去索引化（Index-Free）**：<br/>
+                    - InfluxDB 3.0 根本不维护庞大的 TSI 倒排索引树；<br/>
+                    - 数据写入后，全部打包成标准的 Parquet 文件；<br/>
+                    - **三级剪枝过滤机制**：查询时，先看 Parquet 文件元数据过滤时间（File Pruning），再看 Row Group 字典过滤高基数属性（Dictionary Check），最后只把命中极少数的数据读入 Arrow 内存进行 SIMD 硬件级快速扫描。<br/>
+                    3. **架构启示**：为什么以前一定要建索引？因为以前是行存引擎、CPU 慢、没有 SIMD。而现代硬件的内存带宽与 CPU 向量化算力极强，‘粗粒度剪枝 + 极限列式扫描’的性能已经远远超越了维护复杂倒排索引的开销！<br/>
+                    4. **引出下文 Slide 15**：聊完了 InfluxDB 这条专有时序引擎路线，接下来我们将切换视角，看看另一大时序流派——**基于 PostgreSQL 关系型扩展的 TimescaleDB 与它的超表（Hypertable）架构**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '15.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '13.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

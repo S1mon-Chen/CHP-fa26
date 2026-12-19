@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 34 - 读查询调优：时间范围下推、向量化扫描与列式加速 (Query Performance Tuning: Time Pruning &amp; Vectorization)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-magnifying-glass-chart text-timeseries-600"></i>
+                <span>Part 04 · IoT 车联网与云原生微服务可观测性实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                读查询调优：时间范围下推、向量化扫描与列式加速
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Query Performance Tuning: Time Range Pushdown, Shard/Parquet Pruning, Columnar Projection &amp; Vectorized Execution
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Time Range Pushdown, Pruning & Anti-Patterns -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-filter-circle-xmark text-accent-cyan"></i>
+                        时间谓词下推 (Time Pushdown) 与分片剪枝
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-cyan-700 font-mono text-[10px] font-bold">Time Pruning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        时序数据库与通用关系库最大的查询差异在于<strong>必须依靠时间戳实现物理剪枝</strong>。未带时间谓词的查询会触发全表扫描，极易引发集群 OOM：
+                    </p>
+
+                    <!-- Pruning Visual Diagram -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9px] text-slate-300 my-1 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-timeline mr-1"></i> 查询优化器物理分片剪枝决策树：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Shard Exclusion</span>
+                        </div>
+
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 flex justify-between items-center text-[9px]">
+                            <span class="font-bold text-amber-300">WHERE time &gt;= NOW() - INTERVAL '3 hours'</span>
+                            <span class="text-[8px] bg-cyan-950 text-cyan-300 px-1.5 py-0.5 rounded border border-cyan-700">窄时间窗口</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-cyan-400"></i> 比对各 Shard / Parquet 文件元数据 [MinTime, MaxTime]</div>
+
+                        <!-- Shards Row Grid -->
+                        <div class="grid grid-cols-4 gap-1 text-center text-[8.5px]">
+                            <div class="p-1 rounded bg-rose-950/40 border border-rose-800/80 text-rose-400 line-through opacity-60">
+                                <span class="font-bold block">Shard Group 1</span>
+                                <span class="text-[7.5px]">Day 1 (直接跳过)</span>
+                            </div>
+                            <div class="p-1 rounded bg-rose-950/40 border border-rose-800/80 text-rose-400 line-through opacity-60">
+                                <span class="font-bold block">Shard Group 2</span>
+                                <span class="text-[7.5px]">Day 2 (直接跳过)</span>
+                            </div>
+                            <div class="p-1 rounded bg-rose-950/40 border border-rose-800/80 text-rose-400 line-through opacity-60">
+                                <span class="font-bold block">Shard Group 3</span>
+                                <span class="text-[7.5px]">Day 3 (直接跳过)</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-600 text-emerald-300 font-bold ring-1 ring-emerald-500">
+                                <span class="block">Shard Group 4</span>
+                                <span class="text-[7.5px] text-emerald-400">Day 4 (命中扫描)</span>
+                            </div>
+                        </div>
+                        <div class="text-[8px] text-slate-400 text-center pt-0.5">
+                            $\rightarrow$ 瞬间剔除 <strong>95% 以上无关磁盘数据块</strong>，I/O 读放大下降两个数量级！
+                        </div>
+                    </div>
+
+                    <!-- 3 Dangerous Query Anti-Patterns Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white my-1">
+                        <table class="w-full text-left text-[9.5px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">高危反模式 (Anti-Patterns)</th>
+                                    <th class="p-1.5 font-bold text-rose-700">性能灾难后果</th>
+                                    <th class="p-1.5 font-bold text-emerald-700">生产标准最佳实践</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[9px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">缺少时间范围 <code>WHERE time</code></td>
+                                    <td class="p-1.5 text-rose-600 font-sans">全库数年数据全量扫描 $\rightarrow$ OOM</td>
+                                    <td class="p-1.5 text-emerald-700 font-sans">强制带上严格的相对/绝对时间边界</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">滥用通配符 <code>SELECT *</code></td>
+                                    <td class="p-1.5 text-rose-600 font-sans">强迫列存回退为全字段读取 $\rightarrow$ 慢 10 倍</td>
+                                    <td class="p-1.5 text-emerald-700 font-sans">精确指定投影列 (Column Projection)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">超长跨度开微观窗口 (如查1年每秒)</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">返回 3000 万点，浏览器渲染直接崩溃</td>
+                                    <td class="p-1.5 text-emerald-700 font-sans">自适应分辨率 (1年看1d, 1天看1m)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Key Takeaway -->
+                    <div class="space-y-1 text-[10px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">✓</span>
+                            <div><strong>谓词下推原则</strong>：始终确保 <code>WHERE</code> 条件直接下推到存储引擎物理层，在内存加载前完成过滤！</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Vectorization, Projection & date_bin Aggregation Tuning -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt-lightning text-accent-indigo"></i>
+                        列式投影、向量化扫描与聚合开窗调优
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Vectorized Execution</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        列式存储（Parquet/Arrow）的核心红利在于<strong>按列读取与 CPU SIMD 向量化并行计算</strong>。编写高效时序 SQL 必须紧扣列存特征：
+                    </p>
+
+                    <!-- Optimized SQL Query Comparison Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-code mr-1"></i> 生产级极致优化时序 SQL 范式：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">InfluxDB 3.0 / PG</span>
+                        </div>
+                        <p class="leading-relaxed text-[8.5px]">
+                            <span class="text-slate-500">-- 1. 精确列投影: 仅加载 speed 与 battery_temp 两个连续浮点列</span><br/>
+                            <span class="text-indigo-400 font-bold">SELECT</span> <br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-amber-300 font-bold">date_bin(INTERVAL '10 minutes', time, TIMESTAMP '1970-01-01')</span> <span class="text-indigo-400 font-bold">AS</span> bucket_time,<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;model,<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-emerald-300 font-bold">AVG(speed)</span> <span class="text-indigo-400 font-bold">AS</span> avg_speed,<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-emerald-300 font-bold">MAX(battery_temp)</span> <span class="text-indigo-400 font-bold">AS</span> max_temp<br/>
+                            <span class="text-indigo-400 font-bold">FROM</span> vehicle_telemetry<br/>
+                            <span class="text-slate-500">-- 2. 强时间范围下推 (触发 Shard & Parquet 文件剪枝)</span><br/>
+                            <span class="text-indigo-400 font-bold">WHERE</span> time &gt;= <span class="text-cyan-300">NOW() - INTERVAL '24 hours'</span><br/>
+                            <span class="text-slate-500">-- 3. 低基数 Tag 过滤 (触发字典编码快速比对)</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">AND</span> region = <span class="text-emerald-300">'East_China'</span><br/>
+                            <span class="text-indigo-400 font-bold">GROUP BY</span> bucket_time, model<br/>
+                            <span class="text-indigo-400 font-bold">ORDER BY</span> bucket_time <span class="text-indigo-400 font-bold">ASC</span>;
+                        </p>
+                    </div>
+
+                    <!-- Column Projection vs Full Row Scan Performance Math -->
+                    <div class="grid grid-cols-2 gap-2 text-[9.5px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-rose-800 block"><i class="fa-solid fa-xmark mr-1 text-rose-600"></i> 全字段全表行扫描</span>
+                            <span class="text-[8.5px] text-slate-500 font-sans mt-0.5 block">
+                                单表 50 个字段全部读盘：<br/>
+                                $10^7\text{ 行} \times 400\text{ B} = 4.0\text{ GB}$ 磁盘 I/O<br/>
+                                耗时: <strong>~ 3,200 ms (卡顿)</strong>
+                            </span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-emerald-800 block"><i class="fa-solid fa-check mr-1 text-emerald-600"></i> 列式投影 + 向量化剪枝</span>
+                            <span class="text-[8.5px] text-slate-500 font-sans mt-0.5 block">
+                                仅读取 2 个目标列文件：<br/>
+                                $10^7\text{ 行} \times 16\text{ B} = 160\text{ MB}$ 磁盘 I/O<br/>
+                                耗时: <strong>~ 45 ms (极速)</strong>
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-indigo-50 via-cyan-50 to-emerald-50 border border-indigo-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>读查询调优三军规：</strong><br/>
+                            <strong>“范围带严格 time，列选只取所需字段，跨度对齐合适应桶”</strong>——充分释放列存引擎硬件向量化加速的极限吞吐！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">34</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[85.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="33.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">读查询调优：时间范围下推与列式加速</span>
+            <a href="35.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="33.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="35.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员掌握时序数据库读查询性能压榨与避坑指南：</span>
+                    “向学员做深度技术剖析与代码实操讲解：<br/>
+                    1. **为什么时序查询必须带时间范围？（左侧核心）**：<br/>
+                    - 时序数据库在物理上按时间切成了 Shard（TSM）或 Parquet 文件，并在文件头记录了 `[MinTime, MaxTime]`；<br/>
+                    - 如果 SQL 带有 `time &gt;= NOW() - INTERVAL '3 hours'`，优化器在打开文件前就能直接跳过 95% 以上的历史文件（Shard Exclusion / File Pruning）；<br/>
+                    - 如果漏写了时间范围，引擎被迫遍历数年所有数据块，这在包含数十亿点的生产库中会导致磁盘被读满并触发 OOM 宕机！<br/>
+                    2. **列式存储的‘投影收益’（右侧核心）**：<br/>
+                    - 很多写习惯了关系库的工程师喜欢写 `SELECT *`，但在列存中，表可能包含 50 个传感器指标，`SELECT *` 会强迫引擎把 50 个列的磁盘文件全部读进内存，把列式存储的优势彻底抹杀；<br/>
+                    - 只要把 `SELECT *` 改为只读取需要的 2 个列（例如 `speed`, `battery_temp`），I/O 数据量瞬间从 4 GB 缩减到 160 MB，耗时从 3.2 秒骤降到 45 毫秒！<br/>
+                    3. **自适应开窗分辨率与前端防崩**：<br/>
+                    - 查询 1 年的宏观趋势，绝对不能按 1 秒开窗（那会返回 3150 万行数据把前端页面直接撑死），必须用 `date_bin('1d', time)` 将点数控制在数百个，这才是专业时序看板的标准做法。<br/>
+                    4. **引出下文 Slide 35**：讲完了写入和读取调优，在真实的企业架构落地中，面对 InfluxDB 3.0 和 TimescaleDB 两大时序霸主，我们到底该如何进行精准的技术选型呢？下一页 Slide 35，我们将展开 **InfluxDB 与 TimescaleDB 工业级选型决策矩阵深度对比！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '35.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '33.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

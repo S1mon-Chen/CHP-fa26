@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 11 - 时序专用压缩算法：Gorilla 与位压缩 (Time-Series Compression: Gorilla &amp; Bit-Packing)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-amber/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-4">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-2">
+                <i class="fa-solid fa-compress text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                时序专用压缩算法：Gorilla 与 XOR 浮点位压缩
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Time-Series Compression: Gorilla Delta-of-Delta Encoding &amp; Floating-Point XOR Bit-Packing
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Delta-of-Delta for Timestamps -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-regular fa-clock text-accent-cyan"></i>
+                        时间戳压缩: Delta-of-Delta (二阶差分)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-cyan-700 font-mono text-[10px] font-bold">Timestamps</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-around">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在物联网和监控场景中，传感器通常以**固定频率**（如每 15 秒）采集数据。这意味着时间戳序列是一个近乎完美的等差数列。通用 Gzip 难以压缩这种 64 位整数，而 <strong>Gorilla 算法</strong> 通过计算两次差分，将绝大部分数据压缩为极致的 <strong>1 bit</strong>。
+                    </p>
+
+                    <!-- Math Illustration -->
+                    <div class="bg-slate-900 p-4 rounded-xl shadow-inner font-mono text-[10px] md:text-xs text-slate-300 mt-3 relative overflow-hidden group">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                        <div class="flex justify-between items-center mb-1">
+                            <span class="text-slate-500">原始时间戳 (Raw):</span>
+                            <span class="text-white tracking-widest">171500 <span class="text-slate-600">|</span> 171515 <span class="text-slate-600">|</span> 171530 <span class="text-slate-600">|</span> <span class="text-rose-400">171546</span> <span class="text-slate-600">|</span> 171561</span>
+                        </div>
+                        <div class="flex justify-between items-center mb-1">
+                            <span class="text-slate-500">一阶差分 (Delta):</span>
+                            <span class="text-cyan-300 tracking-widest"><span class="invisible">171500 | </span> 15 <span class="text-slate-600 ml-5">|</span> 15 <span class="text-slate-600 ml-5">|</span> <span class="text-rose-400 ml-2">16</span> <span class="text-slate-600 ml-5">|</span> 15</span>
+                        </div>
+                        <div class="flex justify-between items-center border-t border-slate-700 pt-1 mt-1">
+                            <span class="text-slate-400 font-bold">二阶差分 (DoD):</span>
+                            <span class="text-emerald-400 font-bold tracking-widest text-sm"><span class="invisible">171500 |  15 | </span> 0 <span class="text-slate-600 ml-6">|</span> <span class="text-rose-400 ml-2">1</span> <span class="text-slate-600 ml-6">|</span> -1</span>
+                        </div>
+                    </div>
+
+                    <!-- Gorilla Variable Length Encoding Table -->
+                    <div class="mt-4">
+                        <h4 class="text-[11px] font-bold text-slate-800 mb-2">变长编码规则 (Variable Length Encoding):</h4>
+                        <table class="w-full text-left text-[10px] md:text-[11px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-600 border-b border-slate-200">
+                                    <th class="p-2 rounded-tl-lg font-mono">$\Delta$ of $\Delta$ 取值</th>
+                                    <th class="p-2 font-mono">前缀位 (Prefix)</th>
+                                    <th class="p-2 font-mono">数据位长</th>
+                                    <th class="p-2 rounded-tr-lg">Facebook 生产环境统计</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                <tr>
+                                    <td class="p-2 font-bold text-emerald-600 font-mono">0 (完美等频)</td>
+                                    <td class="p-2 font-mono font-bold text-slate-900 bg-slate-100">0</td>
+                                    <td class="p-2 text-slate-500">0 bit</td>
+                                    <td class="p-2 font-bold text-emerald-600">96.0% 的情况 <i class="fa-solid fa-arrow-left"></i></td>
+                                </tr>
+                                <tr>
+                                    <td class="p-2 font-mono">[-63, 64] (轻微网络抖动)</td>
+                                    <td class="p-2 font-mono font-bold text-slate-900 bg-slate-100">10</td>
+                                    <td class="p-2 text-slate-500">7 bits</td>
+                                    <td class="p-2 text-slate-600">3.0% 的情况</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-2 font-mono text-slate-400">[-255, 256]</td>
+                                    <td class="p-2 font-mono font-bold text-slate-900 bg-slate-100">110</td>
+                                    <td class="p-2 text-slate-400">9 bits</td>
+                                    <td class="p-2 text-slate-400">0.9% 的情况</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <div class="text-[10px] text-slate-500 mt-2 text-center bg-slate-50 py-1 rounded">
+                            结论：64 bit 时间戳平均被极致压缩到 <strong>1.04 bits</strong>！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: XOR Compression for Floats -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-4 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-microchip text-accent-amber"></i>
+                        浮点数压缩: XOR 异或位压缩
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-amber-100 border border-amber-200 text-amber-800 font-mono text-[10px] font-bold">Values (Float64)</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-around">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        物理测量值（如温度 $36.5^\circ\text{C}$）在连续两次采集间往往波动极小。根据 IEEE 754 标准，相邻两个相似浮点数的<strong>符号位、指数位和高位尾数</strong>几乎完全一致。将前后两个浮点数进行<strong>按位异或 (XOR)</strong>，会产生大量的前导零和后导零。
+                    </p>
+
+                    <!-- Bitwise Illustration -->
+                    <div class="bg-white p-3 rounded-xl border border-amber-200 shadow-sm mt-3 font-mono text-[9px] md:text-[10px] flex flex-col gap-1.5 relative overflow-hidden group">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-amber"></div>
+                        <div class="flex justify-between border-b border-slate-100 pb-1">
+                            <span class="text-slate-500 font-sans">$v_{i-1} = 36.500$</span>
+                            <span class="text-slate-400 tracking-widest"><span class="text-slate-300">0</span>100000001000010010000<span class="text-slate-300">000000000</span></span>
+                        </div>
+                        <div class="flex justify-between border-b border-slate-100 pb-1">
+                            <span class="text-slate-500 font-sans">$v_i = 36.501$</span>
+                            <span class="text-slate-400 tracking-widest"><span class="text-slate-300">0</span>100000001000010010101<span class="text-slate-300">000000000</span></span>
+                        </div>
+                        <div class="flex justify-between pt-1">
+                            <span class="text-amber-600 font-bold font-sans">XOR ($v_i \oplus v_{i-1}$)</span>
+                            <span class="font-bold tracking-widest text-slate-800"><span class="text-slate-300">0000000000000000000</span><span class="bg-amber-100 text-amber-700 px-0.5 rounded">101</span><span class="text-slate-300">000000000</span></span>
+                        </div>
+                    </div>
+
+                    <!-- Meaningful Bits Explanation -->
+                    <div class="mt-4 flex gap-3 items-start">
+                        <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="fa-solid fa-scissors"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-[11px] font-bold text-slate-800 mb-1">剪裁有效位 (Meaningful Bits)</h4>
+                            <ul class="space-y-1.5 text-[10px] text-slate-600">
+                                <li><strong>情况 1 ($v_i = v_{i-1}$)</strong>：XOR 全为零。仅存入控制位 `0`（1 bit）。</li>
+                                <li><strong>情况 2 (区间复用)</strong>：若当前 XOR 值的非零区间完全落在前一个区间内，存入控制位 `10`，并**直接紧跟有效位（如上图的 `101`）**。</li>
+                                <li><strong>情况 3 (新区间)</strong>：存入控制位 `11`，随后用 5 bits 记录前导零个数，6 bits 记录有效位长度，最后附上有效位本身。</li>
+                            </ul>
+                        </div>
+                    </div>
+                    
+                    <div class="mt-3 p-2 bg-emerald-50 border border-emerald-200 rounded-lg text-[10px] text-emerald-800 flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line text-emerald-600 text-lg"></i>
+                        <div>
+                            <strong>Gorilla 论文实测数据：</strong><br/>
+                            51% 的值未发生变化 (1 bit)。通过结合两套算法，时间序列存储体积缩减了 <strong>10 倍至 20 倍</strong>！它成为了 InfluxDB、Prometheus 等现代 TSDB 底层的标准事实算法。
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">11</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[27.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="10.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">时序压缩算法：Gorilla 与 XOR 浮点压缩</span>
+            <a href="12.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="10.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="12.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解时序数据库的灵魂——极致的物理压缩：</span>
+                    “向学员做解构说明：<br/>
+                    1. **为什么要专用压缩？**：时序数据太庞大了，100万台设备每秒一条数据，普通的关系型数据库用行存和 Gzip 根本存不下。时序数据库之所以牛，就在于它针对数据的物理特征（时间频率固定、数值变化平缓）设计了‘贴脸’的算法。<br/>
+                    2. **时间戳的 Delta-of-Delta**：看左侧的图。因为传感器是定时上报的，所以每次时间差（Delta）都是相同的 15 秒。如果我们对 Delta 再求一次差（DoD），除了网络抖动的那一次，其他全变成了 0！一个 64 位的冗长数字瞬间变成了 1 个 bit 的 0。在 Facebook 的论文里，96% 的数据都命中了这个最省空间的条件。<br/>
+                    3. **浮点数值的 XOR 异或**：再看右侧。温度从 36.500 变成 36.501，在计算机底层的 IEEE 754 浮点二进制表示中，只有中间的几个 bit 发生了变化。我们把前后两次的值进行位异或（XOR），结果两头全是 0，中间只有一个小红段 `101`。我们只需要保存这个 `101` 和它的位置即可！<br/>
+                    4. **引出下文**：这两套算法构成了时序数据库存储底座的基础。下一个 Slide 12，我们将上升到宏观层面，看看 InfluxDB 是如何把这些极度压缩的块组织成 **Shard 分片并进行生命周期管理**的！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '12.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '10.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

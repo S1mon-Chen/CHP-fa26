@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 03 - 时序数据本质特征与海量高频写入挑战 (Nature of Time-Series Data)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                            dark: '#042f2e',
+                            teal: '#0d9488',
+                            cyan: '#0891b2'
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-4">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-2">
+                <i class="fa-solid fa-wave-square text-timeseries-600"></i>
+                <span>Part 01 · 时序数据特征、业务场景与存储选型</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                时序数据本质特征与海量高频写入挑战
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-timeseries-700 mt-1 font-semibold">
+                The Nature of Time-Series Data, Instrumentation of Everything &amp; High-Write Workload Characteristics
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Definition & Scenarios -->
+            <div class="lg:col-span-5 space-y-4">
+                
+                <!-- Definition Card -->
+                <div class="rounded-2xl border border-slate-200 bg-white p-4 soft-shadow">
+                    <div class="flex items-center justify-between pb-2 mb-3 border-b border-slate-100">
+                        <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                            <i class="fa-solid fa-square-root-variable text-timeseries-600"></i>
+                            什么是时序数据 (Time-Series Data)？
+                        </h3>
+                        <span class="px-1.5 py-0.5 rounded bg-timeseries-50 border border-timeseries-200 text-timeseries-700 font-mono text-[9px] font-bold">Definition</span>
+                    </div>
+                    
+                    <p class="text-xs text-slate-600 mb-3 leading-relaxed">
+                        按照时间先后顺序排列的、记录系统状态或事件变化的测量值序列。数学上可形式化表达为时间序列点集合：
+                    </p>
+
+                    <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl mb-3 flex items-center justify-center">
+                        <div class="text-base text-slate-800 font-serif">
+                            $$P_i = (t_i, \mathbf{T}_i, \mathbf{F}_i)$$
+                        </div>
+                    </div>
+
+                    <div class="space-y-2 text-[10px] md:text-xs">
+                        <div class="flex items-start gap-2">
+                            <span class="px-1.5 py-0.5 bg-timeseries-100 text-timeseries-800 rounded font-bold font-mono inline-block">$t_i$</span>
+                            <span class="text-slate-700 leading-tight"><strong>时间戳 (Timestamp)</strong>：纳秒/毫秒级精确时间。</span>
+                        </div>
+                        <div class="flex items-start gap-2">
+                            <span class="px-1.5 py-0.5 bg-accent-cyan/20 text-accent-cyan rounded font-bold font-mono inline-block">$\mathbf{T}_i$</span>
+                            <span class="text-slate-700 leading-tight"><strong>标签集 (Tag Set)</strong>：描述实体的静态元数据集合（维度，用于索引和过滤）。</span>
+                        </div>
+                        <div class="flex items-start gap-2">
+                            <span class="px-1.5 py-0.5 bg-accent-emerald/20 text-accent-emerald rounded font-bold font-mono inline-block">$\mathbf{F}_i$</span>
+                            <span class="text-slate-700 leading-tight"><strong>字段集 (Field Set)</strong>：随时间动态波动的物理测量数值集合（指标）。</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Scenarios Card -->
+                <div class="rounded-2xl border border-timeseries-200 bg-timeseries-50/50 p-4 soft-shadow">
+                    <div class="flex items-center gap-2 pb-2 mb-3 border-b border-timeseries-200/50">
+                        <i class="fa-solid fa-satellite-dish text-timeseries-600"></i>
+                        <h3 class="text-xs font-bold text-slate-900">万物皆可度量 (Instrumentation of Everything)</h3>
+                    </div>
+                    
+                    <ul class="space-y-2.5">
+                        <li class="flex gap-3 items-start bg-white p-2 rounded-lg border border-slate-100 shadow-sm">
+                            <div class="w-6 h-6 rounded-md bg-accent-amber/10 text-accent-amber flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-car"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-[11px] font-bold text-slate-900">智能物联网 (IoT / IIoT)</h4>
+                                <p class="text-[9px] text-slate-500 leading-tight mt-0.5">智能电表、风力发电机、车联网传感器每秒上报转速、温度、电压。</p>
+                            </div>
+                        </li>
+                        <li class="flex gap-3 items-start bg-white p-2 rounded-lg border border-slate-100 shadow-sm">
+                            <div class="w-6 h-6 rounded-md bg-accent-sky/10 text-accent-sky flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-server"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-[11px] font-bold text-slate-900">微服务云原生可观测性</h4>
+                                <p class="text-[9px] text-slate-500 leading-tight mt-0.5">K8s 容器 CPU 使用率、JVM 堆内存监控、RPC 调用延时 P99 指标。</p>
+                            </div>
+                        </li>
+                        <li class="flex gap-3 items-start bg-white p-2 rounded-lg border border-slate-100 shadow-sm">
+                            <div class="w-6 h-6 rounded-md bg-accent-rose/10 text-accent-rose flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-chart-line"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-[11px] font-bold text-slate-900">金融量化高频交易</h4>
+                                <p class="text-[9px] text-slate-500 leading-tight mt-0.5">股票 Tick 级行情、订单簿 Depth 深度数据、外汇实时报价流。</p>
+                            </div>
+                        </li>
+                    </ul>
+                </div>
+
+            </div>
+
+            <!-- Right Column: Workload Characteristics -->
+            <div class="lg:col-span-7 flex flex-col">
+                <div class="rounded-2xl border border-slate-200 bg-white p-5 soft-shadow flex-1 flex flex-col">
+                    <div class="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
+                        <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                            <i class="fa-solid fa-weight-scale text-timeseries-600"></i>
+                            时序工作负载的核心物理特征
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-mono text-[10px] font-bold">Workload Characteristics</span>
+                    </div>
+
+                    <div class="flex-1 space-y-4">
+                        <!-- Characteristic 1 -->
+                        <div class="group relative pl-4 border-l-2 border-timeseries-400 hover:border-timeseries-600 transition-colors">
+                            <div class="absolute w-3 h-3 bg-white border-2 border-timeseries-500 rounded-full -left-[7px] top-1 group-hover:bg-timeseries-500 transition-colors"></div>
+                            <h4 class="text-sm font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                <span>只追加写入</span>
+                                <span class="text-[10px] font-mono text-timeseries-600 font-normal px-1.5 py-0.5 bg-timeseries-50 rounded">Append-Only / Write-Heavy</span>
+                            </h4>
+                            <p class="text-xs text-slate-600 leading-relaxed">
+                                数据 <strong class="text-slate-800">95% 以上为顺序新增插入</strong>。时序数据是客观发生事实的快照，因此几乎不存在单点就地更新（In-place Update）的需求，写入 QPS 极高。
+                            </p>
+                        </div>
+
+                        <!-- Characteristic 2 -->
+                        <div class="group relative pl-4 border-l-2 border-accent-cyan hover:border-accent-cyan transition-colors">
+                            <div class="absolute w-3 h-3 bg-white border-2 border-accent-cyan rounded-full -left-[7px] top-1 group-hover:bg-accent-cyan transition-colors"></div>
+                            <h4 class="text-sm font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                <span>时间相关性与近期热度</span>
+                                <span class="text-[10px] font-mono text-accent-cyan font-normal px-1.5 py-0.5 bg-accent-cyan/10 rounded">Recency Bias &amp; Lifecycle</span>
+                            </h4>
+                            <p class="text-xs text-slate-600 leading-relaxed">
+                                数据访问频次具有极强的<strong class="text-slate-800">时间局部性</strong>。最近几小时/几天产生的数据访问频次最高（用于实时监控告警，即<strong class="text-slate-800">热数据</strong>）；随着时间推移，访问频率骤降（即<strong class="text-slate-800">冷数据</strong>），具有明确的数据生命周期。
+                            </p>
+                            <div class="mt-2 text-[10px] font-mono bg-slate-50 p-2 rounded border border-slate-200 text-slate-500 flex items-center">
+                                <i class="fa-solid fa-arrow-trend-down mr-2 text-accent-cyan"></i>
+                                热度衰减: 10s内(热) &rarr; 1天内(温) &rarr; 30天前(冷/归档)
+                            </div>
+                        </div>
+
+                        <!-- Characteristic 3 -->
+                        <div class="group relative pl-4 border-l-2 border-accent-purple hover:border-accent-purple transition-colors">
+                            <div class="absolute w-3 h-3 bg-white border-2 border-accent-purple rounded-full -left-[7px] top-1 group-hover:bg-accent-purple transition-colors"></div>
+                            <h4 class="text-sm font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                <span>大范围时间窗口聚合</span>
+                                <span class="text-[10px] font-mono text-accent-purple font-normal px-1.5 py-0.5 bg-accent-purple/10 rounded">Range Scans &amp; Aggregations</span>
+                            </h4>
+                            <p class="text-xs text-slate-600 leading-relaxed">
+                                读查询模式绝大部分是<strong class="text-slate-800">按特定时间区间的范围扫描并降采样计算</strong>（例如：“查询过去 1 小时每分钟的平均响应时间”）。由于指标波动频繁，极少发生精确到纳秒的点查单条记录。
+                            </p>
+                            <div class="mt-2 text-[10px] font-mono bg-slate-900 p-2 rounded border border-slate-800 text-slate-300">
+                                <span class="text-accent-purple font-bold">SQL Example:</span> SELECT avg(cpu) FROM metrics WHERE time > NOW() - 1h
+                            </div>
+                        </div>
+                    </div>
+                    
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">03</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[7.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <!-- Slide Controls -->
+        <div class="flex items-center space-x-3">
+            <a href="2.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">时序数据特征与挑战 (Time-Series Challenges)</span>
+            <a href="4.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="2.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="4.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解时序数据的本质与独特工作负载：</span>
+                    “向学员做解构说明：<br/>
+                    1. <strong>什么是时序数据？</strong>：万物皆可度量（Instrumentation of Everything）。任何随着时间推移产生变化的数据流都是时序数据。数学上我们把它拆解为时间戳 $t_i$、静态元数据集合 $T_i$ (如机房、设备型号) 以及动态波动的指标值 $F_i$。<br/>
+                    2. <strong>三大核心物理特征</strong>：这是理解为什么必须有专门的时序数据库的关键。<br/>
+                    - <strong>特征一 (Append-Only)</strong>：数据是极高频追加的。例如一辆车每秒上报一次数据，它绝不会去‘修改’10秒前的数据。这决定了存储引擎不需要复杂庞大的就地更新事务锁。<br/>
+                    - <strong>特征二 (Recency Bias)</strong>：大家只关心最近发生了什么（报警、排障），老数据很快变冷。这启发了生命周期管理与冷热分层架构。<br/>
+                    - <strong>特征三 (Range Scans)</strong>：查询总是‘看一段趋势’而不是‘点查一条记录’。<br/>
+                    3. <strong>引出痛点</strong>：正因为这三大极端特征，下一个 Slide 04 我们将探讨为什么把这些数据塞进 MySQL 等传统关系型数据库会是一场灾难！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '4.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '2.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

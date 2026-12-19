@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 26 - 时序分布式集群架构：存储与计算分离 (Clustered TSDB: Compute-Storage Separation)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-timeseries-600"></i>
+                <span>Part 03 · 时序数据降采样、生命周期与高可用架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                时序分布式集群架构：存储与计算分离
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Clustered TSDB: Compute-Storage Separation, Stateless Ingestors/Queriers, Object Storage Tiering &amp; Zero-Rebalance Elasticity
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Shared-Nothing Bottlenecks vs. Modern Disaggregated Architecture -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-layer-group text-accent-indigo"></i>
+                        从传统无共享 (Shared-Nothing) 到云原生存算分离
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">Disaggregated Stack</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        传统分布式时序库（如 InfluxDB 1.x Enterprise、Cortex/M3DB）采用<strong>无共享（Shared-Nothing）本地磁盘绑定</strong>架构，在面对每日几十 TB 写入与弹性扩缩容时面临巨大阵痛：
+                    </p>
+
+                    <!-- Comparison Table: Shared-Nothing vs. Disaggregated -->
+                    <div class="my-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[10px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">架构维度</th>
+                                    <th class="p-1.5 font-bold text-rose-700">传统 Shared-Nothing</th>
+                                    <th class="p-1.5 font-bold text-emerald-700">现代存算分离 (Influx 3.0 / Thanos)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[9.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">节点状态</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">有状态（绑定本地 NVMe SSD）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">完全无状态（计算与写入分离）</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">扩缩容重平衡</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">耗费数小时迁移分片 Rebalance</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">零数据迁移 (Zero-Rebalance)，秒级弹性</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">存储介质成本</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">本地高速磁盘（成本高昂且难扩容）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">对象存储 (S3/MinIO) 降本 80%+</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">资源独立伸缩</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">CPU 与磁盘强耦合，无法独立配比</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">写入/查询/压缩按需独立 HPA 伸缩</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Mathematical Formula for Cost & Elastic Scaling -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9.5px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-server mr-1"></i> 云原生无状态弹性扩容数学优势：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Zero-Migration Scaling</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            $$T_{\text{scale}}(\text{Disaggregated}) = \mathcal{O}(1) \ll T_{\text{scale}}(\text{Shared-Nothing}) = \mathcal{O}\left(\frac{\text{DataVolume}}{B_{\text{net}}}\right)$$
+                            <span class="text-slate-400 block mt-1 text-[9px]">
+                                在存算分离架构下，新增查询节点（Querier）只需启动 Pod 挂载 S3 元数据即可立即承载查询流量，彻底消除海量数据网络重洗牌（Data Re-shuffling）！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Key Design Highlights -->
+                    <div class="space-y-1 text-[10.5px] text-slate-600 mt-1">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[9px] shrink-0 mt-0.5">1</span>
+                            <div><strong>故障恢复（Failover）质的飞跃</strong>：节点崩溃不影响历史数据可用性，K8s 重新调度新 Pod 即可瞬间恢复服务。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: 3-Tier Distributed Topology & Ingest/Query Decoupled Flow -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-accent-cyan"></i>
+                        分布式三层解耦拓扑：Ingestor、Querier 与 Compactor
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Cloud-Native TSDB</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        现代时序集群将微服务工作负载严格按角色拆分为三组独立无状态计算集群，底层共享单一对象存储湖：
+                    </p>
+
+                    <!-- Distributed Topology Visual Architecture -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9px] text-slate-300 my-1 space-y-1.5">
+                        <!-- Layer 1: Client & Ingestion / Querier Routing -->
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-cloud-arrow-up mr-1"></i> 集群无状态角色解耦拓扑：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1 py-0.5 rounded">Kubernetes Microservices</span>
+                        </div>
+
+                        <!-- 3 Tier Microservice Box -->
+                        <div class="grid grid-cols-3 gap-1.5 text-center">
+                            <!-- Ingestor -->
+                            <div class="p-1.5 rounded bg-slate-800 border border-emerald-500/40">
+                                <span class="font-bold text-emerald-400 block text-[9.5px]">1. Ingestors (写入)</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block">WAL 顺序写 + Arrow 内存缓冲，纳秒极速响应</span>
+                            </div>
+                            <!-- Querier -->
+                            <div class="p-1.5 rounded bg-slate-800 border border-cyan-500/40">
+                                <span class="font-bold text-cyan-400 block text-[9.5px]">2. Queriers (查询)</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block">DataFusion 向量化执行，透明合并内存与 S3</span>
+                            </div>
+                            <!-- Compactor -->
+                            <div class="p-1.5 rounded bg-slate-800 border border-amber-500/40">
+                                <span class="font-bold text-amber-400 block text-[9.5px]">3. Compactors (归并)</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block">离线小 Parquet 文件合并与去重，不占用在线 CPU</span>
+                            </div>
+                        </div>
+
+                        <!-- Storage Tier -->
+                        <div class="p-2 rounded-lg bg-indigo-950/40 border border-indigo-700/60 text-indigo-200 text-center">
+                            <div class="flex items-center justify-center gap-1.5 font-bold text-indigo-300 text-[10px]">
+                                <i class="fa-solid fa-database text-accent-cyan"></i>
+                                统一共享持久化层: Cloud Object Storage (AWS S3 / Ceph / MinIO)
+                            </div>
+                            <div class="text-[8.5px] text-slate-400 mt-0.5">
+                                历史数据纯 Parquet 列存文件 · 11 个 9 高可用持久性 · 无限水平扩展容量
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Decoupled IO Path Details -->
+                    <div class="grid grid-cols-2 gap-2 text-[10px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-arrow-trend-up text-emerald-600 mr-1"></i> 写入/查询零干扰</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">大屏高频重型查询只消耗 Querier Pod 算力，绝不拖垮 Ingestor 写入吞吐。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-microchip text-accent-indigo mr-1"></i> 本地 NVMe 缓存分层</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">Querier 本地维持近期热点 Parquet 块缓存，热查询延迟低至毫秒级。</span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-teal-50 to-indigo-50 border border-teal-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>现代架构总结：</strong><br/>
+                            存算分离将时序数据库从“笨重昂贵的状态机”重塑为<strong>“轻量弹性的云原生微服务计算网格”</strong>，是支撑 PB 级企业时序数据的终极演进方向！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">26</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[65.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="25.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">时序分布式集群架构：存储与计算分离</span>
+            <a href="27.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="25.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="27.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解云原生时序数据库存算分离的必然趋势：</span>
+                    “向学员做深度技术与集群架构对比剖析：<br/>
+                    1. **痛点切入：为什么传统的 Shared-Nothing 在时序海量数据下走不通？**：在早期分布式 TSDB 中，数据按哈希绑定在特定节点的本地硬盘上。一旦存储不够加机器，集群必须在数十台机器间搬迁几十 TB 的数据做 Rebalance，期间不仅网络被占满，而且经常触发超时雪崩；同时，为了保留 3 年历史数据，企业被迫购买大量极其昂贵的本地 NVMe SSD。<br/>
+                    2. **存算分离的破局之道（三层角色解耦）**：<br/>
+                    - **Ingestor**：只负责高速接收写请求，写本地轻量 WAL 并在内存 Arrow 缓存中短暂停留，随后异步 Flush 成 Parquet 扔上 S3；<br/>
+                    - **Querier**：无状态查询节点。查询时先问 Ingestor 拿最新的内存热数据，同时向 S3 拉取 Parquet 文件的元数据做剪枝扫描；<br/>
+                    - **Compactor**：专门的后台小工，在离线环境把 S3 上的小 Parquet 文件合并成大文件，完全不与在线读写抢占 CPU！<br/>
+                    3. **核心优势：秒级弹性与成本骤降**：<br/>
+                    - 当大促或流量激增时，K8s 可以在 5 秒内将 Querier 从 2 个 Pod 扩容到 50 个 Pod，扩容时间复杂度是 $\mathcal{O}(1)$，因为根本不需要迁移任何历史数据！<br/>
+                    - 底层全盘采用 S3/MinIO 对象存储，存储成本相比高 IOPS 本地磁盘直接下降 80% 以上。<br/>
+                    4. **引出下文 Slide 27**：在云端，存算分离解决了海量聚合存储与弹性计算问题。但如果设备身处网络不稳定的偏远矿山或行驶中的车辆，数据该如何高效上云呢？下一页 Slide 27，我们将深入探索 **边缘计算与端-边-云协同架构！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '27.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '25.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

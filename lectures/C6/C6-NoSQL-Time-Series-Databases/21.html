@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 21 - Java/Spring Boot 集成：influxdb-client-java 实体映射与异步写入 (Java Client SDK &amp; WriteApi Batching)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-brands fa-java text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0 与 TimescaleDB</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Java/Spring Boot 集成：实体映射与异步写入
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Java Client SDK: influxdb-client-java, POJO Annotation Mapping (@Measurement, @Column) &amp; Reactive WriteApi Batching
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: POJO Mapping & Line Protocol Serialization -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-code text-accent-indigo"></i>
+                        POJO 实体声明式注解映射机制
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">POJO Mapping</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        官方 <code>influxdb-client-java</code> SDK 提供了与 JPA/Hibernate 类似的声明式注解映射。开发者无需手动拼接易错的 Line Protocol 文本，直接面向领域对象编程：
+                    </p>
+
+                    <!-- Java POJO Annotation Code Snippet -->
+                    <div class="p-3 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1.5 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-brands fa-java mr-1"></i> ServerMetric.java 实体类映射声明：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Java 17 / 21 POJO</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-purple-400 font-bold">@Measurement</span>(name = <span class="text-emerald-300">"server_metrics"</span>)&nbsp;&nbsp;<span class="text-slate-500">// 对应时序表名</span><br/>
+                            <span class="text-indigo-400 font-bold">public class</span> <span class="text-amber-300">ServerMetric</span> {<br/>
+                            <br/>
+                            &nbsp;&nbsp;<span class="text-purple-400 font-bold">@Column</span>(tag = <span class="text-rose-400">true</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// Tag: 自动构建倒排索引</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">private</span> String host;<br/>
+                            <br/>
+                            &nbsp;&nbsp;<span class="text-purple-400 font-bold">@Column</span>(tag = <span class="text-rose-400">true</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// Tag: 机房/环境维度</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">private</span> String region;<br/>
+                            <br/>
+                            &nbsp;&nbsp;<span class="text-purple-400 font-bold">@Column</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// Field: 动态指标 (Double)</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">private</span> Double cpuUsage;<br/>
+                            <br/>
+                            &nbsp;&nbsp;<span class="text-purple-400 font-bold">@Column</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// Field: 动态指标 (Long)</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">private</span> Long memoryUsedBytes;<br/>
+                            <br/>
+                            &nbsp;&nbsp;<span class="text-purple-400 font-bold">@Column</span>(timestamp = <span class="text-rose-400">true</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// Timestamp: 纳秒/毫秒时间戳</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">private</span> Instant time;<br/>
+                            <br/>
+                            &nbsp;&nbsp;<span class="text-slate-500">// 标准 Getters, Setters 与 AllArgsConstructor...</span><br/>
+                            }
+                        </p>
+                    </div>
+
+                    <!-- Annotations Mapping Rule Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[10px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1.5 font-bold font-mono">核心注解</th>
+                                    <th class="p-1.5 font-bold">底层行协议转换映射行为</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[9.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-indigo-700">@Measurement</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">绑定表名，支持动态表达式或静态字符串常量</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-cyan-700">@Column(tag=true)</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">编码为 <code>tag_key=tag_val</code>，参与 Series Key 计算</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-amber-700">@Column</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">编码为 <code>field_key=val</code>，Long 类型自动追加 <code>i</code> 后缀</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-emerald-700">@Column(timestamp=true)</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">支持 <code>Instant</code>, <code>Long</code>, <code>Date</code>，转换为高精度时间戳</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Design Note -->
+                    <div class="space-y-1 text-[10.5px] text-slate-600 mt-1">
+                        <div class="flex items-start gap-1.5">
+                            <i class="fa-solid fa-chevron-right text-timeseries-600 mt-0.5 text-[10px]"></i>
+                            <div><strong>极简 Maven 依赖</strong>：只需引入 <code>com.influxdb:influxdb-client-java:7.2.0</code> 即可开箱即用。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: WriteApi Non-Blocking Architecture & WriteOptions -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-cyan"></i>
+                        WriteApi 异步批量缓冲与背压架构
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">High-Throughput Write</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        绝对禁止在高并发业务线程中单条发送 HTTP POST！<code>WriteApi</code> 基于 <strong>RxJava 响应式流</strong>构建了双缓冲自适应批处理队列：
+                    </p>
+
+                    <!-- WriteApi Batch Pipeline Visual Flow -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9.5px] text-slate-300 my-1 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-arrows-split-up-and-left mr-1"></i> WriteApi 异步非阻塞流水线：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1 py-0.5 rounded">RxJava Batching</span>
+                        </div>
+
+                        <!-- Visual Steps -->
+                        <div class="grid grid-cols-3 gap-1.5 text-center text-[9px]">
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700">
+                                <span class="font-bold text-amber-400 block">1. 业务线程调用</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block"><code>writeMeasurement()</code><br/>纳秒级非阻塞推入</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700">
+                                <span class="font-bold text-cyan-300 block">2. 内存环形队列</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block">缓冲池: <code>50,000</code> 条<br/>自适应背压限流</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-emerald-950/60 border border-emerald-800 text-emerald-300">
+                                <span class="font-bold text-emerald-400 block">3. 批量 HTTP Gzip</span>
+                                <span class="text-[8px] text-emerald-300 mt-0.5 block">5000条/批 或 1000ms<br/>网络 RTT 损耗降 99%</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- WriteOptions Configuration Java Code -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                        <div class="text-cyan-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-sliders mr-1"></i> 生产级 WriteOptions 参数调优：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">WriteOptions Config</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            WriteOptions options = WriteOptions.builder()<br/>
+                            &nbsp;&nbsp;.batchSize(<span class="text-cyan-300">5000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 满 5000 条点立即触发 Flush</span><br/>
+                            &nbsp;&nbsp;.flushInterval(<span class="text-cyan-300">1000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 或每 1000ms 强制 Flush (防数据延迟)</span><br/>
+                            &nbsp;&nbsp;.bufferLimit(<span class="text-amber-300">50000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 内存缓冲上限 (防 OOM 溢出)</span><br/>
+                            &nbsp;&nbsp;.jitterInterval(<span class="text-cyan-300">200</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 随机抖动时间，分散服务端写入尖峰</span><br/>
+                            &nbsp;&nbsp;.retryInterval(<span class="text-rose-400">5000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 写入重试间隔与指数退避</span><br/>
+                            &nbsp;&nbsp;.build();
+                        </p>
+                    </div>
+
+                    <!-- Key Operational Advantages -->
+                    <div class="grid grid-cols-2 gap-2 text-[10px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-gauge-simple-high text-timeseries-600 mr-1"></i> QPS 跃升 50~100 倍</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">单连接单条发送仅数千 QPS，批量打包轻松突破数十万。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-shield-halved text-accent-indigo mr-1"></i> 响应式背压保护</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">遇 HTTP 429 自动进入内存队列排队并重试，不阻塞业务主线程。</span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-indigo-50 to-teal-50 border border-indigo-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-indigo-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>核心架构建议：</strong><br/>
+                            业务微服务中<strong>单例注入唯一的 <code>InfluxDBClient</code> 与 <code>WriteApi</code></strong>，并在应用关闭时（<code>@PreDestroy</code>）显式调用 <code>writeApi.close()</code> 以确保内存残余批次全部刷盘！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">21</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[52.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="20.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Java Client SDK 实体映射与异步批写入</span>
+            <a href="22.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="20.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="22.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解 Java 客户端在企业级高并发场景下的接入范式：</span>
+                    “向学员做深度代码与架构原理解析：<br/>
+                    1. **从 Agent 采集到微服务内嵌采集**：上一页 Slide 20 我们学了 Telegraf，它适合作为独立运维组件收集主机与外部 MQTT 消息；但对于业务系统（如 Spring Boot 订单结算、用户请求耗时埋点），我们需要在 Java 代码中直接把对象持久化到 InfluxDB，这就是 `influxdb-client-java` 的用武之地。<br/>
+                    2. **声明式 POJO 映射（左侧）**：<br/>
+                    - 重点强调 `@Measurement`、`@Column(tag = true)`、`@Column` 和 `@Column(timestamp = true)` 的对应关系；<br/>
+                    - 底层 SDK 会在内存中通过反射将 POJO 极速转换为 Line Protocol 字节流，完全屏蔽了底层的文本拼接细节，保证类型安全。<br/>
+                    3. **异步批量与背压控制（右侧）**：<br/>
+                    - **致命误区提醒**：千万不要写 `influxClient.getWriteApiBlocking().writeMeasurement(...)`！这会导致每个 HTTP 请求只发送一条数据，网络 RTT 延迟会让高并发下的 Tomcat 线程池瞬间耗尽！<br/>
+                    - **标准做法**：使用异步非阻塞的 `WriteApi`。配合 `batchSize=5000` 与 `flushInterval=1000`，业务线程只管把对象往内存队列扔（耗时仅微秒级），后台专属 IO 线程负责自动打包批量压缩写，吞吐提升 50 倍以上。<br/>
+                    4. **引出下文 Slide 22**：学完基础 SDK 的注解和批处理选项后，下一页 Slide 22 我们将把它组装成一个**完整的 Spring Boot 车联网遥测微服务（Service、Controller、配置类与优雅停机）实战工程**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '22.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '20.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

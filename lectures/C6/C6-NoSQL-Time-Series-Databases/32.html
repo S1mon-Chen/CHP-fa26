@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 32 - Prometheus + InfluxDB + Grafana 企业级监控大屏流水线 (Prometheus + InfluxDB + Grafana Dashboards)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-amber/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-chart-pie text-timeseries-600"></i>
+                <span>Part 04 · IoT 车联网与云原生微服务可观测性实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Prometheus + InfluxDB + Grafana 企业级监控大屏流水线
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Enterprise Observability Pipeline: Pull Scraping, Remote-Write Long-Term Archiving &amp; Grafana Real-Time Dashboards
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Prometheus Limitations & Remote-Write Mechanics -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-server text-accent-amber"></i>
+                        Prometheus 存储短板与 Remote-Write 长期归档
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 font-mono text-[10px] font-bold">Remote Write</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Prometheus 擅长微服务指标<strong>拉取（Pull Scraping）与即时报警</strong>，但其本地 TSDB 仅设计用于短期存储（通常 7~15 天）。企业级架构通过 <code>remote_write</code> 协议将时序数据无缝转存至 InfluxDB 3.0 实现数年长期归档：
+                    </p>
+
+                    <!-- Remote Write Configuration YAML Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-amber"></div>
+                        <div class="text-amber-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-file-code mr-1"></i> prometheus.yml 生产级 Remote-Write 配置：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Snappy + Protobuf</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-indigo-400 font-bold">remote_write</span>:<br/>
+                            &nbsp;&nbsp;- <span class="text-emerald-300 font-bold">url</span>: <span class="text-cyan-300">"http://influxdb-cluster:8086/api/v1/prom/write?db=prometheus_longterm"</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-purple-300">remote_timeout</span>: <span class="text-amber-300">30s</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-indigo-400 font-bold">queue_config</span>:<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-400">max_samples_per_send</span>: <span class="text-cyan-300">5000</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 单批次最多打包 5000 个采样点</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-400">max_shards</span>: <span class="text-cyan-300">20</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 最大并行写入 Shard 协程数</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-400">capacity</span>: <span class="text-amber-300">20000</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 内存写队列容量 (遇背压防阻塞)</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-400">batch_send_deadline</span>: <span class="text-amber-300">5s</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 即使未满批次，5 秒内强制 Flush</span>
+                        </p>
+                    </div>
+
+                    <!-- Local TSDB vs InfluxDB Long-Term Tiering Comparison -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white my-1">
+                        <table class="w-full text-left text-[9px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">存储分层维度</th>
+                                    <th class="p-1.5 font-bold text-amber-700">Prometheus 本地 Head/Block</th>
+                                    <th class="p-1.5 font-bold text-emerald-700">InfluxDB 3.0 (Remote-Write)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[8.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">定位与保留期</td>
+                                    <td class="p-1.5 text-amber-700 font-sans">热点短期缓存 (7~15 天)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">冷热分层长期归档 (1~3 年)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">跨度查询性能</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">大范围扫描极易引发 OOM 崩溃</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">DataFusion 向量化，秒级扫描年报</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">高可用与扩容</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">单机有状态绑定，扩容需分治</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">存算分离 + 对象存储，按需扩容</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Core Advantage -->
+                    <div class="space-y-1 text-[10px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">✓</span>
+                            <div><strong>传输优化机制</strong>：Remote-Write 基于 Protocol Buffers 序列化，并采用 <strong>Snappy 高速压缩</strong>，上行网络带宽消耗极低。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: End-to-End Monitoring Topology & Grafana Multi-Datasource -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line text-accent-indigo"></i>
+                        Grafana 双源融合大屏与监控物理拓扑
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Grafana Dashboard</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在企业级监控大屏中，Grafana 同时挂载 <strong>Prometheus 数据源（负责秒级实时告警）</strong> 与 <strong>InfluxDB 3.0 数据源（负责宏观趋势与多维聚合）</strong>：
+                    </p>
+
+                    <!-- End-to-End Topology Visual -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9px] text-slate-300 my-1 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-diagram-project mr-1"></i> 企业级监控采集、归档与可视化拓扑：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1 py-0.5 rounded">E2E Flow</span>
+                        </div>
+
+                        <!-- Step 1: Scrape Targets -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 flex justify-between items-center text-[9px]">
+                            <span class="font-bold text-slate-200"><i class="fa-solid fa-cubes mr-1 text-cyan-400"></i> 微服务集群 (Spring Boot / K8s / Node Exporter)</span>
+                            <span class="text-[8px] bg-cyan-950 text-cyan-300 px-1.5 py-0.5 rounded border border-cyan-700">/metrics 端点</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-amber-400"></i> Prometheus 定时 Pull 拉取 (15s 周期)</div>
+
+                        <!-- Step 2: Prometheus Instance -->
+                        <div class="p-1.5 rounded bg-amber-950/40 border border-amber-800 text-amber-200 flex justify-between items-center text-[9px]">
+                            <div>
+                                <span class="font-bold text-amber-300 block"><i class="fa-solid fa-fire-flame-curved mr-1"></i> Prometheus Core 引擎</span>
+                                <span class="text-[8px] text-slate-400">本地 TSDB 缓存 7 天 + PromQL 实时报警规则计算 (Alertmanager)</span>
+                            </div>
+                            <span class="text-[8px] bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded">实时警报</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-cloud-arrow-up text-emerald-400"></i> Snappy 二进制 Remote-Write 异步归档</div>
+
+                        <!-- Step 3: InfluxDB Long-term Store -->
+                        <div class="p-1.5 rounded bg-emerald-950/40 border border-emerald-800 text-emerald-200 flex justify-between items-center text-[9px]">
+                            <div>
+                                <span class="font-bold text-emerald-300 block"><i class="fa-solid fa-database mr-1"></i> InfluxDB 3.0 / TimescaleDB</span>
+                                <span class="text-[8px] text-slate-400">Parquet 列存归档 3 年 + 自动降采样 Rollup Task</span>
+                            </div>
+                            <span class="text-[8px] bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded">长期归档</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-chart-line text-indigo-400"></i> 多源可视化查询渲染</div>
+
+                        <!-- Step 4: Grafana Dashboards -->
+                        <div class="p-1.5 rounded bg-indigo-950/40 border border-indigo-700/60 text-indigo-200 text-center">
+                            <span class="font-bold text-indigo-300 text-[9px]"><i class="fa-solid fa-display mr-1"></i> Grafana 统一可视化控制台</span>
+                            <span class="text-[8px] text-slate-400 block mt-0.5">热数据走 PromQL 秒级刷新 / 历史大盘走 InfluxDB SQL 聚合</span>
+                        </div>
+                    </div>
+
+                    <!-- Dual-Source Query Example -->
+                    <div class="grid grid-cols-2 gap-2 text-[9.5px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-amber-800 block"><i class="fa-solid fa-bolt mr-1"></i> 实时报警面板 (PromQL)</span>
+                            <span class="text-[8.5px] text-slate-500 font-sans mt-0.5 block"><code>rate(http_requests_total[1m]) &gt; 1000</code><br/>秒级感知瞬时流量尖峰并触发飞书/邮件报警。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-emerald-800 block"><i class="fa-solid fa-database mr-1"></i> 月度报表面板 (SQL)</span>
+                            <span class="text-[8.5px] text-slate-500 font-sans mt-0.5 block"><code>SELECT date_bin('1d', time), AVG(cpu) FROM metrics</code><br/>极速计算全月容量规划，无内存溢出风险。</span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-amber-50 via-cyan-50 to-indigo-50 border border-amber-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>监控架构黄金搭档：</strong><br/>
+                            <strong>“采集与近端报警交给 Prometheus，长期归档与历史分析交给 InfluxDB 3.0，全局呈现统一交给 Grafana”</strong>——分工明确，兼顾实时性与海量持久化！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">32</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[80.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="31.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Prometheus + InfluxDB + Grafana 监控大屏流水线</span>
+            <a href="33.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="31.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="33.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解 Prometheus 与 InfluxDB/Grafana 的企业级协同流水线：</span>
+                    “向学员做深度工业实践与架构原理解析：<br/>
+                    1. **为什么 Prometheus 不能直接当长期存储库？（左侧痛点）**：<br/>
+                    - Prometheus 的本地 TSDB 是有状态单机架构，设计目标是高性能短期告警（7~15 天）；<br/>
+                    - 如果强行在 Prometheus 中保留半年以上数据，随着数据量膨胀，不仅会打满服务器本地磁盘，而且一旦执行跨月 PromQL 查询，Prometheus 进程极易发生 OOM 崩溃并导致监控彻底瘫痪！<br/>
+                    2. **Remote-Write 机制的精妙设计（核心考点）**：<br/>
+                    - Prometheus 通过 `remote_write` 机制，在内存维护异步队列，把采集到的时序数据经由 **Snappy 压缩 + Protobuf 协议** 持续推给 InfluxDB 3.0 或 TimescaleDB；<br/>
+                    - 配置 `queue_config` 中的 `max_samples_per_send`、`max_shards` 和 `capacity`，可以在远端时序库偶尔抖动时起到背压缓冲保护作用。<br/>
+                    3. **Grafana 双数据源融合（右侧大屏）**：<br/>
+                    - 在 Grafana 大盘中，实时面板使用 Prometheus PromQL，响应极快；历史趋势面板使用 InfluxDB SQL，扫描数月数据轻而易举，两者协同达成监控全生命周期的完美平衡。<br/>
+                    4. **引出下文 Slide 33**：搭建好了完整的监控与时序流水线后，面对企业生产中的百万级持续写入洪峰，我们该如何进行高并发写入调优呢？下一页 Slide 33，我们将深入探讨 **高并发写入调优：批处理、并发控制与 Backpressure 响应式背压实战！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '33.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '31.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

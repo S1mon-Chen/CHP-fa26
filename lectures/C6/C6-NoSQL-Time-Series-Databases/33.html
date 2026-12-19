@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 33 - 高并发写入调优：批处理、并发控制与 Backpressure 响应式背压 (Write Optimization, Batch Sizing &amp; Backpressure)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-amber/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-bolt text-timeseries-600"></i>
+                <span>Part 04 · IoT 车联网与云原生微服务可观测性实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                高并发写入调优：批处理、并发控制与 Backpressure
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                High-Throughput Write Optimization: Batch Sizing Trade-offs, Gzip Compression, Thread Pool Sizing &amp; Exponential Backoff Backpressure
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Batch Size Trade-offs, Network RTT & Compression -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cubes text-accent-cyan"></i>
+                        批量打包 (Batching) 调优与网络开销消除
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-cyan-700 font-mono text-[10px] font-bold">Batch Sizing</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在每秒数百万点的吞吐场景下，<strong>单点 HTTP 写入的致命瓶颈在于 TCP 往返时延（RTT）与协议头开销</strong>。通过合理设置批处理窗口与 Gzip 压缩可实现吞吐的数十倍跃升：
+                    </p>
+
+                    <!-- Batch Size Performance Benchmark Matrix -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white my-1">
+                        <table class="w-full text-left text-[9.5px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">单批次点数 (Batch Size)</th>
+                                    <th class="p-1.5 font-bold text-rose-700">网络 RTT / HTTP 请求数</th>
+                                    <th class="p-1.5 font-bold text-emerald-700">实际写入吞吐 (Points/s)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[9px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">1 (逐条单发, Anti-pattern)</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">1,000,000 req/s (打满连接)</td>
+                                    <td class="p-1.5 text-rose-600 font-bold font-sans">~ 3,500 pts/s (吞吐雪崩)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">500 (小批次)</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">2,000 req/s</td>
+                                    <td class="p-1.5 text-amber-700 font-sans">~ 180,000 pts/s</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-cyan-700 font-sans">5,000 ~ 10,000 (黄金甜点区)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">100 ~ 200 req/s (轻量负载)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">~ 1,200,000+ pts/s (极佳)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">50,000+ (超大批次)</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">20 req/s</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">GC 停顿剧烈, 极易触发超时</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Mathematical Trade-off & Compression Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                        <div class="text-cyan-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-compress mr-1"></i> Gzip 传输压缩与网络带宽数学模型：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Gzip On-the-Wire</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            $$\text{Bandwidth}_{\text{raw}} = 10^6\text{ pts/s} \times 80\text{ B/pt} = 80\text{ MB/s} \approx 640\text{ Mbps}$$
+                            $$\text{Bandwidth}_{\text{gzip}} = 80\text{ MB/s} \times (1 - 85\%) \approx 12\text{ MB/s} \approx 96\text{ Mbps} \quad (\text{节省 } 85\% \text{ 上行带宽})$$
+                            <span class="text-slate-400 block mt-0.5 text-[8.5px]">
+                                在 HTTP 写入请求头中加入 <code>Content-Encoding: gzip</code>，文本 Line Protocol 展现出极高压缩率！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Key Takeaway -->
+                    <div class="space-y-1 text-[10px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">✓</span>
+                            <div><strong>双触发条件机制</strong>：批处理必须同时受限 <code>batch_size</code>（容量满）与 <code>flush_interval</code>（时间到），杜绝低流量下的数据滞留。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Backpressure, Reactive Queue & Exponential Backoff -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-shield-halved text-accent-rose"></i>
+                        响应式背压 (Backpressure) 与自适应重试
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-800 font-mono text-[10px] font-bold">Reactive Backpressure</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当后端 TSDB 发生 Compaction 压盘或 Full GC 触发 <strong>HTTP 429 (Too Many Requests) / 503</strong> 时，客户端必须实施自适应背压与指数退避：
+                    </p>
+
+                    <!-- Backpressure Pipeline Diagram -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9px] text-slate-300 my-1 space-y-1.5">
+                        <div class="flex items-center justify-between text-rose-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-triangle-exclamation mr-1"></i> 服务端写入拥塞与背压熔断控制环路：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1 py-0.5 rounded">Retry Flow</span>
+                        </div>
+
+                        <!-- Step 1: Upstream Request -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 flex justify-between items-center text-[9px]">
+                            <span class="font-bold text-slate-200"><i class="fa-solid fa-server mr-1 text-cyan-400"></i> 客户端 WriteApi 缓冲区 (Buffer Limit: 50,000)</span>
+                            <span class="text-[8px] bg-cyan-950 text-cyan-300 px-1.5 py-0.5 rounded border border-cyan-700">内存环形队列</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-cyan-400"></i> 发送 5000 条批量 HTTP POST 写入</div>
+
+                        <!-- Step 2: Server Throttle Response -->
+                        <div class="p-1.5 rounded bg-rose-950/50 border border-rose-800 text-rose-200 flex justify-between items-center text-[9px]">
+                            <div>
+                                <span class="font-bold text-rose-300 block"><i class="fa-solid fa-hand mr-1"></i> InfluxDB 返回 HTTP 429 (Retry-After: 3s)</span>
+                                <span class="text-[8px] text-slate-400">后端 WAL 写入缓冲区打满，触发临时限流拒收</span>
+                            </div>
+                            <span class="text-[8px] bg-rose-900/60 text-rose-300 px-1.5 py-0.5 rounded">背压信号</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-amber-400"></i> 触发指数退避与随机抖动 (Jitter)</div>
+
+                        <!-- Step 3: Backoff Computation -->
+                        <div class="p-1.5 rounded bg-amber-950/40 border border-amber-800 text-amber-200 text-center text-[8.5px]">
+                            <span class="font-bold text-amber-300">$$T_{\text{wait}} = \min\left(T_{\text{max}}, T_{\text{base}} \times 2^{\text{retry}} + \text{RandomJitter}(0, 200\text{ms})\right)$$</span>
+                            <span class="text-[8px] text-slate-400 block mt-0.5">随机抖动彻底消除所有客户端在同一时刻重发造成的“重试雷暴 (Thundering Herd)”</span>
+                        </div>
+                    </div>
+
+                    <!-- Client Configuration Java Code Snippet -->
+                    <div class="p-2 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-rose"></div>
+                        <div class="text-rose-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-brands fa-java mr-1"></i> 生产级自适应背压与连接池核心配置：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Java SDK</span>
+                        </div>
+                        <p class="leading-relaxed text-[8.5px]">
+                            WriteOptions writeOptions = WriteOptions.builder()<br/>
+                            &nbsp;&nbsp;.batchSize(<span class="text-cyan-300">5000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 满 5000 点批量 Flush</span><br/>
+                            &nbsp;&nbsp;.flushInterval(<span class="text-cyan-300">1000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 最长等待 1000ms</span><br/>
+                            &nbsp;&nbsp;.bufferLimit(<span class="text-amber-300">100000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 内存缓冲上限 10 万条</span><br/>
+                            &nbsp;&nbsp;.backpressureStrategy(<span class="text-purple-300">BackpressureStrategy.DROP_OLDEST</span>)&nbsp;<span class="text-slate-500">// 极端满载保护</span><br/>
+                            &nbsp;&nbsp;.jitterInterval(<span class="text-cyan-300">200</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 200ms 随机抖动</span><br/>
+                            &nbsp;&nbsp;.retryInterval(<span class="text-rose-300">2000</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 初始退避基数 2 秒</span><br/>
+                            &nbsp;&nbsp;.build();
+                        </p>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-rose-50 via-amber-50 to-teal-50 border border-rose-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>高并发写入调优三法则：</strong><br/>
+                            <strong>“批大小定在 5000~10000，上行强开 Gzip 压缩，遇到 429 必带 Jitter 随机指数退避”</strong>——确保百万 QPS 洪峰下集群坚如磐石！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">33</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[82.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="32.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">高并发写入调优：批处理与背压控制</span>
+            <a href="34.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="32.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="34.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员掌握百万级时序写入性能压榨与高可用防御：</span>
+                    “向学员做深度技术与架构原理解析：<br/>
+                    1. **为什么单点写入是致命的反模式？（左侧核心）**：<br/>
+                    - 单条发送 100 万 QPS，意味着每秒要建立/维持 100 万次 HTTP 请求，TCP 三次握手和网络往返时延（RTT）会直接把应用服务器与网关的线程池打满锁死，吞吐甚至只有几千点；<br/>
+                    - 批处理（Batching）将 5,000~10,000 个点合并到一个 HTTP Body 中，HTTP 请求数瞬间降为几百次，性能暴增 300 倍以上！<br/>
+                    2. **Gzip 传输压缩的巨大收益**：<br/>
+                    - 文本格式的 Line Protocol 具有大量的重复 Tag 名称与相似时间戳，Gzip 压缩比极高（约 80%~85%），将上行带宽消耗从 640 Mbps 压缩到 96 Mbps。<br/>
+                    3. **响应式背压（Backpressure）与抖动退避（右侧核心考点）**：<br/>
+                    - 后端数据库在发生后台 Compaction 或磁盘 IO 瓶颈时，会返回 **HTTP 429 (Too Many Requests)**；<br/>
+                    - 此时客户端**绝对不能立即发起无脑死循环重试**，否则会引发可怕的‘重试风暴（Thundering Herd）’直接彻底击垮数据库；<br/>
+                    - 必须采用带 **随机抖动（Jitter）的指数退避算法**，将各个客户端的重试请求在时间轴上离散打散！<br/>
+                    4. **引出下文 Slide 34**：解决了高并发写入端的问题后，面对海量历史时序数据的复杂查询，我们该如何进行读性能调优呢？下一页 Slide 34，我们将深入探讨 **读查询调优：时间范围下推、向量化扫描与列式加速！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '34.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '32.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

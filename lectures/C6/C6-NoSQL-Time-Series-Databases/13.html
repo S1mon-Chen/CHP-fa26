@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 13 - InfluxDB 3.0 革命性重构：Apache Arrow 与 Rust 引擎 (InfluxDB 3.0 Architecture: Apache Arrow & DataFusion)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-rust/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-bolt text-accent-rust"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                InfluxDB 3.0 革命性重构：Apache Arrow 与 Rust 引擎
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                InfluxDB 3.0 Architecture: Rust-Native IOx Engine, Apache Arrow In-Memory, DataFusion &amp; Parquet
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Modern Technology Stack & IOx Pipeline -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-layer-group text-accent-rust"></i>
+                        新一代 IOx 核心技术栈与分层架构
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-700 font-mono text-[10px] font-bold">Rust + Arrow Ecosystem</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        InfluxData 放弃了维护 8 年的 Go 语言 TSM 引擎，全面采用 <strong>Rust 语言彻底重写</strong>（项目代号 IOx），全面拥抱开源列式数据湖生态，构建起真正现代化的时序存储与计算底座：
+                    </p>
+
+                    <!-- Stack Tiering Visual Representation -->
+                    <div class="space-y-2 my-2.5 font-mono text-[11px]">
+                        <!-- Tier 1: Query & Interface -->
+                        <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 flex items-center gap-3 relative overflow-hidden group">
+                            <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                            <div class="w-8 h-8 rounded-lg bg-cyan-950 text-cyan-400 font-bold flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-code"></i>
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-white text-xs">接口通信: ANSI SQL + Arrow Flight RPC</span>
+                                    <span class="text-[9px] bg-cyan-900/60 text-cyan-300 px-1.5 py-0.5 rounded border border-cyan-700">Zero-Copy RPC</span>
+                                </div>
+                                <p class="text-[10px] text-slate-400 mt-0.5">原生标准 SQL 替代自研 DSL，基于 gRPC/Flight 传输二进制列内存指针。</p>
+                            </div>
+                        </div>
+
+                        <!-- Tier 2: Execution Engine -->
+                        <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 flex items-center gap-3 relative overflow-hidden group">
+                            <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-amber"></div>
+                            <div class="w-8 h-8 rounded-lg bg-amber-950 text-amber-400 font-bold flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-microchip"></i>
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-white text-xs">执行引擎: Apache Arrow DataFusion</span>
+                                    <span class="text-[9px] bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded border border-amber-700">Vectorized Query</span>
+                                </div>
+                                <p class="text-[10px] text-slate-400 mt-0.5">Rust 原生多核并行向量化执行器，支持 SIMD 指令级批处理计算加速。</p>
+                            </div>
+                        </div>
+
+                        <!-- Tier 3: In-Memory Layout -->
+                        <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 flex items-center gap-3 relative overflow-hidden group">
+                            <div class="absolute left-0 top-0 w-1.5 h-full bg-timeseries-500"></div>
+                            <div class="w-8 h-8 rounded-lg bg-teal-950 text-teal-400 font-bold flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-table-columns"></i>
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-white text-xs">内存模型: Apache Arrow (Columnar Memory)</span>
+                                    <span class="text-[9px] bg-teal-900/60 text-teal-300 px-1.5 py-0.5 rounded border border-teal-700">In-Memory Column</span>
+                                </div>
+                                <p class="text-[10px] text-slate-400 mt-0.5">连续内存块物理存储，消灭 GC 停顿与对象开销，CPU Cache 命中率接近 100%。</p>
+                            </div>
+                        </div>
+
+                        <!-- Tier 4: Storage Format -->
+                        <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 flex items-center gap-3 relative overflow-hidden group">
+                            <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-purple"></div>
+                            <div class="w-8 h-8 rounded-lg bg-purple-950 text-purple-400 font-bold flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-cloud-arrow-down"></i>
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-white text-xs">持久化层: Apache Parquet + Object Storage</span>
+                                    <span class="text-[9px] bg-purple-900/60 text-purple-300 px-1.5 py-0.5 rounded border border-purple-700">S3 / MinIO Tiering</span>
+                                </div>
+                                <p class="text-[10px] text-slate-400 mt-0.5">工业标准只读压缩列式文件，直存廉价对象存储，存储成本大幅削减 80% 以上。</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="p-2 bg-slate-100 rounded-lg text-[10px] text-slate-600 flex items-center justify-between font-mono border border-slate-200">
+                        <span><i class="fa-brands fa-rust text-accent-rust mr-1 text-xs"></i> 核心语言转变：Go $\rightarrow$ <strong>Rust 2021 Edition</strong></span>
+                        <span class="text-slate-500 font-sans">零垃圾回收停顿 · 线程安全无锁并发</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Performance Leaps & SIMD Vectorization -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-gauge-high text-accent-indigo"></i>
+                        底层硬件级计算加速与零拷贝革命
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Hardware Acceleration</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        基于 Apache Arrow 统一列式内存标准，InfluxDB 3.0 实现了硬件级算力压榨与跨进程零序列化消耗：
+                    </p>
+
+                    <!-- Feature 1: SIMD Vectorization -->
+                    <div class="p-3 bg-white rounded-xl border border-slate-200 shadow-sm my-1">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                                <i class="fa-solid fa-bolt-lightning text-amber-500"></i>
+                                SIMD (单指令多数据流) 向量化硬件计算
+                            </span>
+                            <span class="text-[9px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 font-semibold">10x ~ 100x Scan Speed</span>
+                        </div>
+                        <p class="text-[10px] text-slate-600 leading-relaxed mb-2">
+                            现代 CPU 支持 AVX-512 / NEON 向量指令集。Arrow 将同列浮点数在内存中连续排布，CPU 可在单个时钟周期内对 <strong>8~16 个 64 位浮点数</strong>并行执行过滤与聚合计算：
+                        </p>
+                        <!-- SIMD Visual Comparison -->
+                        <div class="bg-slate-900 p-2.5 rounded-lg font-mono text-[9px] text-slate-300">
+                            <div class="text-slate-400 flex justify-between border-b border-slate-800 pb-1 mb-1.5">
+                                <span>传统标量循环 (Scalar):</span>
+                                <span class="text-rose-400">1 条指令处理 1 个数值 (逐行迭代)</span>
+                            </div>
+                            <div class="text-emerald-300 flex justify-between">
+                                <span>SIMD 向量化 (Vectorized):</span>
+                                <span class="font-bold text-emerald-400">[ v1, v2, v3, v4, v5, v6, v7, v8 ] $\oplus$ 1 Cycle</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Feature 2: Arrow Flight Zero-Copy -->
+                    <div class="p-3 bg-white rounded-xl border border-slate-200 shadow-sm my-1">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                                <i class="fa-solid fa-plane-departure text-accent-cyan"></i>
+                                Arrow Flight: 消除 IPC / 网络序列化开销
+                            </span>
+                            <span class="text-[9px] font-mono text-cyan-700 bg-cyan-50 px-1.5 py-0.5 rounded border border-cyan-200 font-semibold">Zero-Copy RPC</span>
+                        </div>
+                        <p class="text-[10px] text-slate-600 leading-relaxed">
+                            传统 JSON/Protobuf 协议在网络传输时需反复做“对象 $\leftrightarrow$ 字节流”序列化；Arrow Flight 在网络间直接传输原始 Arrow 内存块，客户端（如 Python/Pandas、Java）接收后<strong>直接映射内存指针读取，序列化开销归零</strong>。
+                        </p>
+                    </div>
+
+                    <!-- Summary Callout -->
+                    <div class="mt-2 p-2.5 bg-gradient-to-r from-orange-50 to-teal-50 border border-slate-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2.5">
+                        <i class="fa-solid fa-circle-check text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>范式转移的根本成果：</strong><br/>
+                            InfluxDB 3.0 不再是一个孤立的黑盒 TSDB，而是成为<strong>现代开源数据湖体系（Lakehouse）的标准一等公民</strong>，与 Spark、Trino、DuckDB 实现无缝零开销互操作！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">13</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[32.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="12.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">InfluxDB 3.0 革命性重构：Apache Arrow 与 Rust 引擎</span>
+            <a href="14.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="12.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="14.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解 InfluxDB 3.0 的技术断代与现代架构革命：</span>
+                    “向学员做深度技术演进剖析：<br/>
+                    1. **为什么要‘自废武功’重写？**：InfluxDB 1.x 和 2.x 是用 Go 语言编写的，虽然开发效率高，但在超高并发写场景下，Go 的 GC（垃圾回收）停顿会造成显著的毛刺与延迟；更严重的是，自研的 TSM 树与 TSI 倒排索引把团队困在了一个‘封闭生态’里，维护成本极高，且无法彻底解决基数爆炸。<br/>
+                    2. **3.0 的四大支柱（必须要求学员牢记）**：<br/>
+                    - **Rust 语言**：零 GC 停顿，内存物理级可控，天生高并发安全；<br/>
+                    - **Apache Arrow 内存列式模型**：统一了内存格式，配合 CPU SIMD 向量化指令，一次时钟周期能算 8 个数字；<br/>
+                    - **Apache DataFusion**：Rust 编写的顶级向量化 SQL 执行引擎，无需自研复杂执行器；<br/>
+                    - **Parquet + 对象存储**：历史数据直接持久化为标准 Parquet 文件扔到 S3/MinIO，存储成本直接腰斩 80%！<br/>
+                    3. **Zero-Copy Arrow Flight**：以前从 InfluxDB 查 1000 万个浮点数到 Python 分析，需要先转 JSON 或 Protobuf，CPU 全在做序列化；现在 Flight 协议直接把内存指针通过网络扔过去，客户端直接就地读取，彻底释放算力。<br/>
+                    4. **引出下文 Slide 14**：了解了 3.0 的底层组件后，下一页我们来看它是**如何在架构上彻底终结困扰时序数据库十年的‘基数爆炸’（Cardinality Explosion）危机的！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '14.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '12.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

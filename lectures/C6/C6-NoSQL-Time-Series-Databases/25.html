@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 25 - 数据保留策略与物理过期剔除 (Retention Policies &amp; Fast Drop-Shard Mechanics)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-rose/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-trash-can text-timeseries-600"></i>
+                <span>Part 03 · 时序数据降采样、生命周期与高可用架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                数据保留策略 (RP) 与 Drop-Shard 毫秒物理剔除
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Retention Policies &amp; Fast Drop-Shard Mechanics: Shard Group Expiration, O(1) Directory Truncation vs. Row DELETE
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Retention Policy (RP) Lifecycle & Enforcement Engine -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-shield-halved text-accent-indigo"></i>
+                        数据保留策略 (RP) 声明与生命周期巡检
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">Retention Engine</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        时序数据库通过<strong>声明式保留策略（Retention Policy / TTL）</strong>与存储桶绑定。后台常驻 <code>retention enforcement service</code> 按设定周期（默认 30 分钟）异步巡检 Shard Group 边界：
+                    </p>
+
+                    <!-- RP Formula & Decision Logic -->
+                    <div class="p-3 bg-slate-900 rounded-xl font-mono text-[9.5px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-scale-balanced mr-1"></i> Shard Group 过期判定数学条件：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">TTL Criterion</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            $$\text{IsExpired}(\text{ShardGroup}) \iff T_{\text{end}}(\text{ShardGroup}) < T_{\text{now}} - \text{RetentionDuration}$$
+                            <span class="text-slate-400 block mt-1 text-[9px]">
+                                只要该 Shard Group 内<strong>最年轻数据点的时间戳 $T_{\text{end}}$</strong> 已经越过保留红线，整个分片组即被标记为完全过期，具备整体剔除资格。
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Production CLI / DDL Declaration Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10px] space-y-1.5 font-mono">
+                        <div class="flex items-center justify-between font-bold text-slate-800">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-terminal text-accent-cyan"></i>
+                                生产环境保留策略声明方式：
+                            </span>
+                            <span class="text-[8.5px] bg-cyan-100 text-cyan-800 px-1.5 py-0.5 rounded">CLI &amp; SQL</span>
+                        </div>
+                        <div class="space-y-1 text-[9px] text-slate-700 bg-white p-2 rounded border border-slate-200">
+                            <div><strong class="text-indigo-700">InfluxDB CLI:</strong> <code>influx bucket create -n telemetry-raw -r 7d -o SJTU</code></div>
+                            <div><strong class="text-teal-700">TimescaleDB:</strong> <code>SELECT add_retention_policy('sensor_data', INTERVAL '30 days');</code></div>
+                            <div><strong class="text-cyan-700">InfluxDB 3.0:</strong> <code>ALTER TABLE cpu SET RETENTION '90 days';</code></div>
+                        </div>
+                    </div>
+
+                    <!-- Key Design Highlights -->
+                    <div class="space-y-1 text-[10.5px] text-slate-600 mt-1">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[9px] shrink-0 mt-0.5">1</span>
+                            <div><strong>Shard 粒度与 RP 的对齐原则</strong>：若 RP 为 7 天，Shard Group 跨度建议设为 1 天；若 RP 为 90 天，跨度建议设为 7 天，确保过期剔除粒度平滑。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Drop Entire Shard vs Traditional Row DELETE -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt-lightning text-accent-rose"></i>
+                        Drop-Shard 物理级剔除 vs. 关系库 DELETE 灾难
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-800 font-mono text-[10px] font-bold">O(1) Physical Drop</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        传统关系型数据库与时序数据库在处理过期海量历史数据时，底层机制存在<strong>天壤之别</strong>：
+                    </p>
+
+                    <!-- Side-by-side Architectural Comparison Grid -->
+                    <div class="grid grid-cols-2 gap-2 my-1.5 font-mono text-[10px]">
+                        <!-- Left: Traditional RDBMS DELETE -->
+                        <div class="p-2.5 rounded-xl bg-rose-50/80 border border-rose-200 text-rose-950 flex flex-col justify-between space-y-1">
+                            <div>
+                                <span class="font-bold text-rose-800 text-[11px] block pb-1 border-b border-rose-200">
+                                    <i class="fa-solid fa-triangle-exclamation mr-1 text-rose-600"></i>
+                                    关系库 DELETE (行级逐条)
+                                </span>
+                                <ul class="text-[9px] text-rose-700 space-y-1 mt-1 font-sans">
+                                    <li>• <strong>海量日志风暴</strong>：产生庞大 Undo/Redo Log，打满写带宽。</li>
+                                    <li>• <strong>加锁阻塞在线写入</strong>：行锁与间隙锁导致业务请求超时。</li>
+                                    <li>• <strong>磁盘空间假释放</strong>：只标记空闲链表，留下大量碎片空洞。</li>
+                                </ul>
+                            </div>
+                            <div class="p-1 rounded bg-rose-200/60 text-center font-bold text-rose-900 text-[9px]">
+                                复杂度: $O(N)$ 行扫描 · 易拖垮主库
+                            </div>
+                        </div>
+
+                        <!-- Right: TSDB Drop-Shard -->
+                        <div class="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 text-emerald-950 flex flex-col justify-between space-y-1">
+                            <div>
+                                <span class="font-bold text-emerald-800 text-[11px] block pb-1 border-b border-emerald-200">
+                                    <i class="fa-solid fa-circle-check mr-1 text-emerald-600"></i>
+                                    TSDB Drop-Shard (目录级)
+                                </span>
+                                <ul class="text-[9px] text-emerald-700 space-y-1 mt-1 font-sans">
+                                    <li>• <strong>零写放大与零日志</strong>：不产生任何逐行 Undo 日志与 WAL。</li>
+                                    <li>• <strong>零锁等待</strong>：与在线写入分片物理隔离，互不干扰。</li>
+                                    <li>• <strong>毫秒释放物理存储</strong>：OS 直接调用 <code>unlink()</code> 释放 inode。</li>
+                                </ul>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-200/60 text-center font-bold text-emerald-900 text-[9px]">
+                                复杂度: $O(1)$ 目录删除 · 毫秒释放数百 GB
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Visual File System Unlink Card -->
+                    <div class="p-2 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1">
+                        <div class="text-cyan-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-folder-minus mr-1"></i> 物理磁盘目录级瞬时解除映射：</span>
+                            <span class="text-[8px] bg-slate-800 text-emerald-400 px-1 py-0.5 rounded">POSIX unlink()</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-slate-500">// 判定 Shard Group 27 完全过期，直接物理级移除整个目录：</span><br/>
+                            <span class="text-rose-400 font-bold">rm -rf</span> <span class="text-emerald-300">~/.influxdbv2/engine/data/telemetry-bucket/27/</span><br/>
+                            <span class="text-slate-400">$\rightarrow$ 瞬间回收 450 GB 物理磁盘，无 Compaction 碎片，无内存抖动！</span>
+                        </p>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-teal-50 to-indigo-50 border border-teal-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>核心架构法则：</strong><br/>
+                            <strong>降采样（Rollup）负责将高价值统计信息转存，保留策略（RP）负责物理 Drop 原始高频分片</strong>，两者结合构成时序系统永不爆盘的永动机闭环！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">25</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[62.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="24.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">数据保留策略 (RP) 与物理过期剔除</span>
+            <a href="26.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="24.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="26.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解时序系统“永不爆盘”的底层物理实现机制：</span>
+                    “向学员做深度技术与工程实操对比剖析：<br/>
+                    1. **痛点切入：为什么传统 MySQL/PG 做数据老化会成为运维噩梦？**：在传统关系型数据库中，如果你写一个定时任务 `DELETE FROM telemetry WHERE create_time < NOW() - INTERVAL 30 DAY`，这会逐行去标记删除并修改 B+Tree 索引，产生海量的 Undo/Redo 日志，触发长事务锁表甚至导致主从延迟和数据库卡死；而且删除后物理磁盘空间根本不会释放，留下满地碎片空洞！<br/>
+                    2. **剖析 TSDB 的核心降维打击——Drop Shard 机制**：<br/>
+                    - InfluxDB 和 TimescaleDB 在物理上早已将数据按时间切分成了自包含的 Shard 目录或 Chunk 表；<br/>
+                    - 当一个 Shard Group 内的所有数据点都超过了保留策略（RP）的 TTL 时，数据库内核根本不需要扫描数据行，而是直接对操作系统发出类似 `rm -rf <shard_dir>` 的系统调用（POSIX `unlink()`）；<br/>
+                    - 这使得数亿条历史记录的物理销毁在 **毫秒级（O(1) 复杂度）** 完成，零写日志、零锁冲突、零磁盘碎片，瞬间彻底释放物理磁盘空间！<br/>
+                    3. **降采样与保留策略的黄金搭档**：<br/>
+                    - 在 Slide 24 中，我们将 7 天原始数据通过 Task 聚合提炼为 5 分钟 Rollup 存入长期 Bucket；<br/>
+                    - 在本页 Slide 25，原始 Bucket 触发 7 天 RP 自动执行 Drop-Shard 物理清理，两者完美结合构建出时序数据库永动机。<br/>
+                    4. **引出下文 Slide 26**：单机时序存储的生命周期闭环已成。但面对每天几十 TB 的海量时序，单机容量终有上限。下一页 Slide 26，我们将深入探索 **时序分布式集群架构：存储与计算分离与对象存储分层体系！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '26.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '24.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

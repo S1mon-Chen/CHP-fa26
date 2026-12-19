@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 10 - 时序索引 (TSI) 与倒排索引文件布局 (Time Series Index &amp; Disk Layout)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-sky/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-4">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-2">
+                <i class="fa-solid fa-magnifying-glass text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                时序索引 (TSI) 与倒排索引文件的磁盘布局
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Time Series Index (TSI) &amp; Log-Structured Inverted Index: Resolving the High Cardinality OOM Crisis
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Inverted Index Concept -->
+            <div class="lg:col-span-5 flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-book-atlas text-timeseries-600"></i>
+                        倒排索引映射机制 (Inverted Index)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[10px] font-bold">Tag &rarr; Series ID</span>
+                </div>
+
+                <div class="flex-1 flex flex-col">
+                    <p class="text-xs text-slate-600 mb-4 leading-relaxed">
+                        在 TSM 引擎解决数据的高效压缩后，必须解决<strong>如何根据 Tag 快速找到对应的数据块</strong>。TSI 引入了类似搜索引擎（如 Lucene）的倒排索引机制，将 <code class="bg-slate-100 px-1 rounded">Tag</code> 映射到 <code class="bg-slate-100 px-1 rounded">Series Key</code>。
+                    </p>
+
+                    <!-- Inverted Index Visual -->
+                    <div class="flex-1 bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col justify-center gap-4">
+                        
+                        <div class="flex items-center gap-3">
+                            <div class="bg-white border border-slate-300 rounded-lg p-2 text-[10px] font-mono shadow-sm flex-1 text-center">
+                                <span class="text-slate-500 block mb-1 border-b border-slate-100 pb-1">Tag Key=Value</span>
+                                <span class="text-timeseries-700 font-bold">location = "klamath"</span>
+                            </div>
+                            <i class="fa-solid fa-arrow-right-long text-slate-400"></i>
+                            <div class="bg-white border border-slate-300 rounded-lg p-2 text-[10px] font-mono shadow-sm flex-1">
+                                <span class="text-slate-500 block mb-1 border-b border-slate-100 pb-1 text-center">Series IDs (Bitmaps)</span>
+                                <div class="flex flex-col gap-1 mt-1">
+                                    <span class="bg-slate-100 px-1 rounded text-center">Series_1001</span>
+                                    <span class="bg-slate-100 px-1 rounded text-center">Series_1005</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex items-center gap-3">
+                            <div class="bg-white border border-slate-300 rounded-lg p-2 text-[10px] font-mono shadow-sm flex-1 text-center">
+                                <span class="text-slate-500 block mb-1 border-b border-slate-100 pb-1">Tag Key=Value</span>
+                                <span class="text-accent-cyan font-bold">scientist = "anderson"</span>
+                            </div>
+                            <i class="fa-solid fa-arrow-right-long text-slate-400"></i>
+                            <div class="bg-white border border-slate-300 rounded-lg p-2 text-[10px] font-mono shadow-sm flex-1">
+                                <span class="text-slate-500 block mb-1 border-b border-slate-100 pb-1 text-center">Series IDs (Bitmaps)</span>
+                                <div class="flex flex-col gap-1 mt-1">
+                                    <span class="bg-slate-100 px-1 rounded text-center">Series_1001</span>
+                                    <span class="bg-slate-100 px-1 rounded text-center">Series_1018</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Query intersection -->
+                        <div class="mt-2 pt-3 border-t border-slate-200">
+                            <div class="text-[10px] bg-slate-800 text-slate-200 p-2 rounded-lg font-mono">
+                                <span class="text-accent-amber">Query:</span> WHERE location='klamath' AND scientist='anderson'<br>
+                                <span class="text-emerald-400">&rarr; Bitwise AND:</span> {1001, 1005} &cap; {1001, 1018} = <span class="font-bold text-white bg-emerald-500/30 px-1 rounded">Series_1001</span>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column: TSI Disk Layout -->
+            <div class="lg:col-span-7 flex flex-col gap-4">
+                
+                <div class="rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow flex-1 flex flex-col">
+                    <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                        <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                            <i class="fa-solid fa-layer-group text-slate-500"></i>
+                            TSI 磁盘布局 (Log-Structured Disk Layout)
+                        </h3>
+                        <span class="px-2 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 font-mono text-[10px] font-bold">Solving OOM</span>
+                    </div>
+
+                    <p class="text-xs text-slate-600 mb-4 leading-relaxed">
+                        早期 InfluxDB 将上述倒排索引全部放在<strong>内存</strong>中（导致 Slide 08 提到的基数爆炸 OOM）。TSI 的核心思想是将内存索引落盘，采用类似 LSM-Tree 的架构管理索引，让系统能够处理<strong>十亿级别</strong>的时间序列。
+                    </p>
+
+                    <div class="flex-1 flex flex-col gap-3">
+                        
+                        <!-- Step 1: TSI WAL -->
+                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-start gap-3 relative overflow-hidden">
+                            <div class="absolute left-0 top-0 w-1 h-full bg-amber-400"></div>
+                            <div class="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0 mt-0.5 border border-amber-200">
+                                <i class="fa-solid fa-bolt"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                    Index WAL (索引预写日志)
+                                    <span class="text-[9px] font-mono text-slate-500 font-normal">Buffer</span>
+                                </h4>
+                                <p class="text-[11px] text-slate-600 leading-relaxed">
+                                    当新的 Series 首次出现时，其索引信息会先追加写入 <code class="bg-slate-100 px-1 rounded text-slate-800">Index WAL</code>。这保证了索引的持久性，同时避免频繁的小 I/O 操作打满磁盘。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Step 2: LogFile -->
+                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-start gap-3 relative overflow-hidden">
+                            <div class="absolute left-0 top-0 w-1 h-full bg-accent-cyan"></div>
+                            <div class="w-8 h-8 rounded-lg bg-cyan-50 text-accent-cyan flex items-center justify-center shrink-0 mt-0.5 border border-cyan-200">
+                                <i class="fa-solid fa-file-lines"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                    LogFile (内存表刷盘文件)
+                                    <span class="text-[9px] font-mono text-slate-500 font-normal">MemTable Flush</span>
+                                </h4>
+                                <p class="text-[11px] text-slate-600 leading-relaxed">
+                                    内存中的索引（MemTable）达到一定阈值后，会被 Flush 到磁盘生成 <code class="bg-slate-100 px-1 rounded text-slate-800">LogFile</code>。LogFile 是未经过深度排序和合并的临时索引文件。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Step 3: IndexFile -->
+                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-start gap-3 relative overflow-hidden">
+                            <div class="absolute left-0 top-0 w-1 h-full bg-emerald-500"></div>
+                            <div class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0 mt-0.5 border border-emerald-200">
+                                <i class="fa-solid fa-sitemap"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                    IndexFile (深度压缩索引文件)
+                                    <span class="text-[9px] font-mono text-slate-500 font-normal">Compacted</span>
+                                </h4>
+                                <p class="text-[11px] text-slate-600 leading-relaxed">
+                                    后台会将多个 LogFile 进行 <strong>Compaction (合并)</strong>，生成紧凑的 <code class="bg-slate-100 px-1 rounded text-slate-800">IndexFile</code>。它包含 Measurement、Tag Key/Value 的 B+Tree 结构以及 Series Bitmaps，查询时通过 <strong>mmap (内存映射)</strong> 加载，极大降低了 JVM 堆内存压力。
+                                </p>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">10</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[25.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="9.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">时序索引 (TSI) 与磁盘布局</span>
+            <a href="11.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="9.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="11.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解 TSI 是如何缓解基数危机的：</span>
+                    “向学员做解构说明：<br/>
+                    1. **回忆 Slide 08 的基数危机**：之前提到，如果把 `user_id` 当作 Tag，内存会爆掉。为什么？因为 InfluxDB 1.3 之前，倒排索引是纯内存的！<br/>
+                    2. **倒排索引的本质**：看左侧图。当我们执行 `WHERE location='klamath' AND scientist='anderson'` 时，系统并不扫描数据，而是查倒排索引，拿出两组 Bitmap 取交集，瞬间定位到 `Series_1001`。<br/>
+                    3. **TSI (Time Series Index) 的诞生**：为了解决内存瓶颈，InfluxDB 引入了 TSI。它把内存里的索引‘LSM-Tree 化’，放到了磁盘上！<br/>
+                    - 新索引先写 WAL 防丢。<br/>
+                    - 内存满了刷成 LogFile。<br/>
+                    - 后台合并成紧凑的 IndexFile（包含 B+ 树和位图）。<br/>
+                    4. **核心意义**：依靠操作系统的 `mmap` (内存映射)，TSI 成功把千万级甚至上亿基数的索引压力从 JVM/Go Runtime 转移到了操作系统的 Page Cache 上。<br/>
+                    5. **引出下文**：虽然解决了索引问题，但数据本身的体积依然庞大。下一个 Slide 11，我们将揭秘时序数据库最引以为傲的**极致压缩算法 (Gorilla)**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '11.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '9.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

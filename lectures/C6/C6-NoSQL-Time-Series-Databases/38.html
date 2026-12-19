@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 38 - 多模持久化：RDBMS + MongoDB + Neo4j + InfluxDB 异构协同 (Polyglot Persistence in Modern Enterprise)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-layer-group text-timeseries-600"></i>
+                <span>Part 05 · 生产运维调优、异构协同与全讲复盘</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                多模持久化架构：RDBMS + MongoDB + Neo4j + InfluxDB 异构协同
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Polyglot Persistence: Workload-Driven Data Routing, Access Patterns (Relational, Document, Graph, Time-Series) &amp; CDC Consistency
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Polyglot Taxonomy & Workload-Driven Routing Matrix -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-accent-indigo"></i>
+                        企业级四大主流存储引擎专长与访问模式 (Access Patterns)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">Data Routing</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        现代复杂微服务架构已彻底摒弃“单一数据库解决所有问题”的执念，根据<strong>数据访问模式（Access Patterns）</strong>实施精准路由：
+                    </p>
+
+                    <!-- 4-Engine Polyglot Architecture Grid -->
+                    <div class="grid grid-cols-2 gap-2 my-1 font-mono text-[9px]">
+                        
+                        <!-- Engine 1: RDBMS -->
+                        <div class="p-2 rounded-xl bg-blue-50/60 border border-blue-200 flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between border-b border-blue-200 pb-1">
+                                    <span class="font-bold text-blue-900 flex items-center gap-1">
+                                        <i class="fa-solid fa-table text-blue-600"></i> RDBMS (MySQL / PG)
+                                    </span>
+                                    <span class="text-[7.5px] bg-blue-100 text-blue-800 px-1 py-0.2 rounded font-bold">关系主账</span>
+                                </div>
+                                <p class="text-[8px] text-slate-600 font-sans mt-1">
+                                    • <strong>核心专长</strong>: 强一致 ACID 事务保证、主外键约束与双向审计。<br/>
+                                    • <strong>承载实体</strong>: 用户钱包、购车合同、支付清算、订单状态。
+                                </p>
+                            </div>
+                            <span class="text-[7.5px] text-blue-700 bg-white/80 p-0.5 rounded text-center mt-1 border border-blue-100">
+                                模式: 精确点查 / 范围扫描 / 强一致读写
+                            </span>
+                        </div>
+
+                        <!-- Engine 2: Document (MongoDB) -->
+                        <div class="p-2 rounded-xl bg-emerald-50/60 border border-emerald-200 flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between border-b border-emerald-200 pb-1">
+                                    <span class="font-bold text-emerald-900 flex items-center gap-1">
+                                        <i class="fa-solid fa-file-code text-emerald-600"></i> Document (MongoDB)
+                                    </span>
+                                    <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-bold">动态文档</span>
+                                </div>
+                                <p class="text-[8px] text-slate-600 font-sans mt-1">
+                                    • <strong>核心专长</strong>: 灵活 Schema、内嵌数组与动态 JSON 极速演进。<br/>
+                                    • <strong>承载实体</strong>: 汽车车型千人千面配置单、商品详情、工单日志。
+                                </p>
+                            </div>
+                            <span class="text-[7.5px] text-emerald-700 bg-white/80 p-0.5 rounded text-center mt-1 border border-emerald-100">
+                                模式: 按 ID/索引 快速读写嵌套文档
+                            </span>
+                        </div>
+
+                        <!-- Engine 3: Graph (Neo4j) -->
+                        <div class="p-2 rounded-xl bg-purple-50/60 border border-purple-200 flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between border-b border-purple-200 pb-1">
+                                    <span class="font-bold text-purple-900 flex items-center gap-1">
+                                        <i class="fa-solid fa-circle-nodes text-purple-600"></i> Graph (Neo4j)
+                                    </span>
+                                    <span class="text-[7.5px] bg-purple-100 text-purple-800 px-1 py-0.2 rounded font-bold">知识拓扑</span>
+                                </div>
+                                <p class="text-[8px] text-slate-600 font-sans mt-1">
+                                    • <strong>核心专长</strong>: 节点/边原生关联（Index-Free Adjacency）、多跳穿透。<br/>
+                                    • <strong>承载实体</strong>: 充电桩路网路由、车联网社交圈谱、反欺诈风控。
+                                </p>
+                            </div>
+                            <span class="text-[7.5px] text-purple-700 bg-white/80 p-0.5 rounded text-center mt-1 border border-purple-100">
+                                模式: 多跳路径深度遍历 / 社区发现
+                            </span>
+                        </div>
+
+                        <!-- Engine 4: Time-Series (InfluxDB 3.0) -->
+                        <div class="p-2 rounded-xl bg-cyan-50/60 border border-cyan-200 flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between border-b border-cyan-200 pb-1">
+                                    <span class="font-bold text-cyan-900 flex items-center gap-1">
+                                        <i class="fa-solid fa-chart-area text-cyan-600"></i> TSDB (InfluxDB 3.0)
+                                    </span>
+                                    <span class="text-[7.5px] bg-cyan-100 text-cyan-800 px-1 py-0.2 rounded font-bold">时序遥测</span>
+                                </div>
+                                <p class="text-[8px] text-slate-600 font-sans mt-1">
+                                    • <strong>核心专长</strong>: 百万 QPS Append-Only 吞吐、极致压缩与时间开窗。<br/>
+                                    • <strong>承载实体</strong>: 车辆电池高频遥测、微服务 APM 指标、云监控流。
+                                </p>
+                            </div>
+                            <span class="text-[7.5px] text-cyan-700 bg-white/80 p-0.5 rounded text-center mt-1 border border-cyan-100">
+                                模式: 窄时间窗口聚合 / 降采样 Rollup
+                            </span>
+                        </div>
+
+                    </div>
+
+                    <!-- Workload Routing Decision Formula -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-route mr-1"></i> 多模数据路由核心判决方程：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Routing Law</span>
+                        </div>
+                        <p class="leading-relaxed text-[8.5px]">
+                            $$\text{Engine}_{\text{optimal}} = \arg\max_{\mathcal{E}} \left( \frac{\text{Throughput}(\text{AccessPattern})}{\text{StorageCost} + \text{QueryLatency}} \right)$$
+                            <span class="text-slate-400 block mt-0.5 text-[8px]">
+                                永远让关系库专注于“账本事务”，让文档库专注于“多变实体”，让图库专注于“网络关联”，让时序库专注于“时间洪流”！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Key Rule -->
+                    <div class="space-y-1 text-[10px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">✓</span>
+                            <div><strong>架构师心法</strong>：多模持久化的难点从不在于“选哪些库”，而在于<strong>如何通过异步事件流保证跨库异构数据的一致性与低延迟同步</strong>！</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Event-Driven CDC Synchronization & CQRS Architecture -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-arrows-spin text-accent-cyan"></i>
+                        基于事件驱动 (CDC) 的多模异构数据同步与一致性保障
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">CDC &amp; Outbox</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        业务系统主数据写入 RDBMS 后，通过 <strong>CDC（变更数据捕获）+ Kafka + 事务发件箱模式（Outbox Pattern）</strong> 实现各下游多模引擎的最终一致性分发：
+                    </p>
+
+                    <!-- End-to-End CDC Topology Visual -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9px] text-slate-300 my-1 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-network-wired mr-1"></i> 异构多模事件总线同步流水线：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Event-Driven Architecture</span>
+                        </div>
+
+                        <!-- Stage 1: Transactional Write + Outbox -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 flex justify-between items-center text-[9px]">
+                            <div>
+                                <span class="font-bold text-slate-200"><i class="fa-solid fa-server mr-1 text-blue-400"></i> 1. 业务微服务写入 MySQL (主数据)</span>
+                                <span class="text-[7.5px] text-slate-400 block">本地事务同时提交 <code>outbox_table</code>（保证消息不丢）</span>
+                            </div>
+                            <span class="text-[8px] bg-blue-950 text-blue-300 px-1.5 py-0.5 rounded border border-blue-700">ACID Tx</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-cyan-400"></i> Debezium 监听 Binlog / Outbox 表</div>
+
+                        <!-- Stage 2: Kafka Distributed Event Bus -->
+                        <div class="p-1.5 rounded bg-amber-950/50 border border-amber-800 text-amber-200 flex justify-between items-center text-[9px]">
+                            <div>
+                                <span class="font-bold text-amber-300 block"><i class="fa-brands fa-kickstarter mr-1"></i> 2. Kafka 统一事件骨干网 (Event Bus)</span>
+                                <span class="text-[8px] text-slate-400">Topic: <code>vehicle-master-events</code> (按 VIN 分区保序)</span>
+                            </div>
+                            <span class="text-[8px] bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded">分区有序</span>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-code-fork text-indigo-400"></i> 异步并行扇出消费 (Fan-Out Consumers)</div>
+
+                        <!-- Stage 3: Heterogeneous Downstream Consumers -->
+                        <div class="grid grid-cols-3 gap-1 text-center text-[8.5px]">
+                            <div class="p-1.5 rounded bg-emerald-950/50 border border-emerald-700 text-emerald-200">
+                                <span class="font-bold text-emerald-300 block">MongoDB Sink</span>
+                                <span class="text-[7.5px] text-slate-400 mt-0.5 block">更新车机个性化配置 JSON 树</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-purple-950/50 border border-purple-700 text-purple-200">
+                                <span class="font-bold text-purple-300 block">Neo4j Sink</span>
+                                <span class="text-[7.5px] text-slate-400 mt-0.5 block">创建 <code>(User)-[:OWNS]-&gt;(Car)</code> 关系边</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-cyan-950/50 border border-cyan-700 text-cyan-200">
+                                <span class="font-bold text-cyan-300 block">InfluxDB Tag 更新</span>
+                                <span class="text-[7.5px] text-slate-400 mt-0.5 block">同步车辆所属车队与最新维表</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- End-to-End Enterprise Scenario Case -->
+                    <div class="p-2 bg-white rounded-xl border border-slate-200 shadow-sm text-[9px] font-mono my-0.5 space-y-1">
+                        <div class="flex items-center justify-between text-slate-800 font-bold border-b border-slate-100 pb-0.5">
+                            <span><i class="fa-solid fa-car-side text-timeseries-600 mr-1"></i> 智能网联车企全景多模实战落地链路：</span>
+                            <span class="text-[7.5px] bg-timeseries-50 text-timeseries-800 px-1 py-0.2 rounded font-sans">E2E Flow</span>
+                        </div>
+                        <p class="text-[8px] text-slate-600 font-sans leading-relaxed">
+                            <strong>1. 订车结算</strong>: 用户支付订金 $\rightarrow$ <strong>MySQL</strong> 开启事务扣款并生成订单；<br/>
+                            <strong>2. 选配下线</strong>: 车辆 100+ 项定制化选配 JSON $\rightarrow$ 存入 <strong>MongoDB</strong> 动态文档；<br/>
+                            <strong>3. 社交充电</strong>: 寻找沿途兼容专属充电桩与车友圈 $\rightarrow$ <strong>Neo4j</strong> 毫秒级图路径穿透；<br/>
+                            <strong>4. 动力遥测</strong>: 上路后每秒 100 项传感器高频波形 $\rightarrow$ <strong>InfluxDB 3.0</strong> 极速列存入 S3。
+                        </p>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-0.5 p-1.5 bg-gradient-to-r from-blue-50 via-emerald-50 to-teal-50 border border-teal-200 rounded-xl text-[9.5px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-compass-drafting text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>多模持久化黄金法则：</strong><br/>
+                            <strong>“以访问模式选引擎，以事件总线解耦同步，以幂等重试守底线”</strong>——构建现代企业海量高并发数据基础设施的最高境界！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">38</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[95.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="37.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">多模持久化架构与异构协同</span>
+            <a href="39.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="37.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="39.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员站在企业级总架构师高度理解多模持久化协同：</span>
+                    “向学员做深度企业级架构与全景协同剖析：<br/>
+                    1. **跳出单一数据库的狭隘视角**：在整个第三单元中，我们分别学习了关系型数据库（MySQL/PG）、文档数据库（MongoDB）、图数据库（Neo4j）和今天的时序数据库（InfluxDB/TimescaleDB）。作为架构师，绝不能成为某种数据库的‘宗教崇拜者’，而要深刻理解**每种引擎的底层物理优势与数据访问模式（Access Pattern）**。<br/>
+                    2. **四大引擎的分工精髓（左侧）**：<br/>
+                    - **RDBMS**：账本与主交易，必须强一致事务；<br/>
+                    - **MongoDB**：多变选配与商品文档，快速迭代；<br/>
+                    - **Neo4j**：社交圈、充电桩路网与知识图谱，擅长多跳关系穿透；<br/>
+                    - **TSDB**：车辆动力遥测与微服务监控，承载 Append-Only 时间洪流。<br/>
+                    3. **异构数据同步的核心命门（右侧 CDC 流水线）**：<br/>
+                    - 很多企业在多库同步时，由业务代码依次发起 `mysql.save()`、`mongo.save()`、`influx.save()`，这种‘双写/多写’在遇到网络抖动时必然导致数据严重不一致；<br/>
+                    - 正确做法是基于 **CDC（Debezium 监听 Binlog）+ 事务发件箱（Outbox）+ Kafka 分区有序事件总线**，下游各个 Sink 异步消费并基于业务主键幂等更新。<br/>
+                    4. **引出下文 Slide 39**：完成了多模持久化宏观协同后，我们即将进入全讲尾声。下一页 Slide 39，我们将展开 **第 6 讲全景知识图谱深度复盘与全貌串讲！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '39.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '37.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

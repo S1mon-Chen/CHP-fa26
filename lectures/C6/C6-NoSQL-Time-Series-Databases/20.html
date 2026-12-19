@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 20 - TICK/Telegraf 插件化数据采集管道架构 (Telegraf Agent Architecture)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-teal/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0 与 TimescaleDB</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                TICK/Telegraf 插件化数据采集管道架构
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Telegraf Agent Architecture: 4-Stage Pipeline (Inputs, Processors, Aggregators, Outputs) &amp; Edge Buffering
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: 4-Stage Plugin Pipeline Architecture -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cubes-stacked text-accent-cyan"></i>
+                        Telegraf 四阶段插件化数据流管道
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-cyan-700 font-mono text-[10px] font-bold">Go Plugin Engine</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Telegraf 是基于 Go 语言构建的<strong>轻量级无依赖数据采集 Agent</strong>。采用高度可扩展的四阶插件管道（Plugin Pipeline），单二进制文件集成 300+ 工业协议与系统插件：
+                    </p>
+
+                    <!-- 4-Stage Pipeline Visual Flow -->
+                    <div class="bg-slate-900 p-3 rounded-xl border border-slate-800 font-mono text-[10px] text-slate-300 my-1.5 space-y-2">
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-diagram-project mr-1"></i> 内部流式处理拓扑：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Telegraf Pipeline</span>
+                        </div>
+
+                        <!-- Stage 1: Inputs -->
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-cyan-950 text-cyan-400 font-bold flex items-center justify-center shrink-0 text-[9px]">1</span>
+                            <div class="flex-1 bg-slate-800/80 p-1.5 rounded border border-slate-700 flex justify-between items-center">
+                                <span class="font-bold text-cyan-300">Inputs (数据接入)</span>
+                                <span class="text-[9px] text-slate-400">cpu, mqtt, kafka, snmp, http_listener</span>
+                            </div>
+                        </div>
+                        <div class="text-center text-slate-600 text-[9px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-slate-500"></i> (Metric Points Stream)</div>
+
+                        <!-- Stage 2: Processors -->
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-purple-950 text-purple-400 font-bold flex items-center justify-center shrink-0 text-[9px]">2</span>
+                            <div class="flex-1 bg-slate-800/80 p-1.5 rounded border border-slate-700 flex justify-between items-center">
+                                <span class="font-bold text-purple-300">Processors (过滤清洗)</span>
+                                <span class="text-[9px] text-slate-400">regex, starlark 脚本, enum 映射, rename</span>
+                            </div>
+                        </div>
+                        <div class="text-center text-slate-600 text-[9px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-slate-500"></i> (Cleaned Metrics)</div>
+
+                        <!-- Stage 3: Aggregators -->
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-amber-950 text-amber-400 font-bold flex items-center justify-center shrink-0 text-[9px]">3</span>
+                            <div class="flex-1 bg-slate-800/80 p-1.5 rounded border border-slate-700 flex justify-between items-center">
+                                <span class="font-bold text-amber-300">Aggregators (边缘聚合)</span>
+                                <span class="text-[9px] text-slate-400">basicstats (min/max/mean), histogram, rollup</span>
+                            </div>
+                        </div>
+                        <div class="text-center text-slate-600 text-[9px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-slate-500"></i> (Batch Queue Buffer)</div>
+
+                        <!-- Stage 4: Outputs -->
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-emerald-950 text-emerald-400 font-bold flex items-center justify-center shrink-0 text-[9px]">4</span>
+                            <div class="flex-1 bg-emerald-950/40 p-1.5 rounded border border-emerald-800 flex justify-between items-center text-emerald-200">
+                                <span class="font-bold text-emerald-300">Outputs (批量投递)</span>
+                                <span class="text-[9px] text-emerald-400 font-bold">InfluxDB (v2/v3), Kafka, Prometheus, S3</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Core Architecture Traits -->
+                    <div class="space-y-1 text-[10.5px] text-slate-600 mt-1">
+                        <div class="flex items-start gap-1.5">
+                            <i class="fa-solid fa-chevron-right text-timeseries-600 mt-0.5 text-[10px]"></i>
+                            <div><strong>内存环形缓冲 (Buffer Ring)</strong>：内置 <code>metric_buffer_limit</code>。当网络抖动或下游写入拥塞时自动在内存排队，避免数据丢失。</div>
+                        </div>
+                        <div class="flex items-start gap-1.5">
+                            <i class="fa-solid fa-chevron-right text-timeseries-600 mt-0.5 text-[10px]"></i>
+                            <div><strong>低内存占用与高并发</strong>：单二进制常驻仅占用数十 MB 内存，利用 Goroutine 驱动成千上万个并发采集任务。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Production Configuration & Real-World Use Case -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-gears text-accent-indigo"></i>
+                        生产级 telegraf.conf 声明式配置实战
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Production Config</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        采用 TOML 语法实现<strong>零代码接入</strong>。以下展示了同时采集主机 CPU、车联网 MQTT 遥测，并批量写入 InfluxDB 的生产配置范式：
+                    </p>
+
+                    <!-- TOML Production Snippet -->
+                    <div class="p-3 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-teal"></div>
+                        <div class="text-teal-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-file-code mr-1"></i> telegraf.conf 核心生产配置：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">TOML Syntax</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-slate-500"># 1. 全局 Agent 批处理与缓冲调优</span><br/>
+                            [agent]<br/>
+                            &nbsp;&nbsp;interval = <span class="text-amber-300">"10s"</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 采集周期</span><br/>
+                            &nbsp;&nbsp;metric_batch_size = <span class="text-cyan-300">1000</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 批量 Flush 粒度</span><br/>
+                            &nbsp;&nbsp;metric_buffer_limit = <span class="text-cyan-300">10000</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500"># 内存溢出保护上限</span><br/>
+                            <br/>
+                            <span class="text-slate-500"># 2. 输入源：系统 CPU 与车联网 MQTT 遥测</span><br/>
+                            [[inputs.cpu]]<br/>
+                            &nbsp;&nbsp;percpu = <span class="text-rose-400">true</span><br/>
+                            &nbsp;&nbsp;totalcpu = <span class="text-rose-400">true</span><br/>
+                            <br/>
+                            [[inputs.mqtt_consumer]]<br/>
+                            &nbsp;&nbsp;servers = [<span class="text-emerald-300">"tcp://emqx-cluster:1883"</span>]<br/>
+                            &nbsp;&nbsp;topics = [<span class="text-emerald-300">"vehicles/+/telemetry"</span>]<br/>
+                            &nbsp;&nbsp;data_format = <span class="text-emerald-300">"json"</span><br/>
+                            <br/>
+                            <span class="text-slate-500"># 3. 输出端：批量推送到 InfluxDB 3.0 / v2</span><br/>
+                            [[outputs.influxdb_v2]]<br/>
+                            &nbsp;&nbsp;urls = [<span class="text-emerald-300">"http://influxdb:8086"</span>]<br/>
+                            &nbsp;&nbsp;token = <span class="text-amber-300">"$INFLUX_TOKEN"</span><br/>
+                            &nbsp;&nbsp;organization = <span class="text-emerald-300">"SJTU"</span><br/>
+                            &nbsp;&nbsp;bucket = <span class="text-emerald-300">"telemetry-bucket"</span>
+                        </p>
+                    </div>
+
+                    <!-- Key Operational Advantages -->
+                    <div class="grid grid-cols-2 gap-2 text-[10px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-arrows-split-up-and-left text-timeseries-600 mr-1"></i> 多输出扇出 (Fan-out)</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">同一份数据流可同时写 InfluxDB + Kafka + 归档 S3。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-shield-virus text-accent-indigo mr-1"></i> 边缘削峰填谷</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">网络离线时本地缓存，连通时自动退避重发。</span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-teal-50 to-indigo-50 border border-teal-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>工程落地价值：</strong><br/>
+                            服务端团队无需为每个设备开发专有采集客户端，<strong>通过标准 Telegraf Agent 即可完成数万边缘节点与服务器指标的统一接入</strong>！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">20</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[50.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="19.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">TICK/Telegraf 插件化数据采集管道架构</span>
+            <a href="21.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="19.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="21.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解 Telegraf 在时序全栈中的前置数据中枢地位：</span>
+                    “向学员做深度技术与工程架构剖析：<br/>
+                    1. **从存储引擎到数据接入层**：前面 Slide 09~19 我们全面学透了 InfluxDB 和 TimescaleDB 的存储内核与查询语言。现在我们要解决最核心的工程前置问题——**海量时序数据是如何从物理设备或微服务源源不断收集上来的？** 这就是 TICK 架构中的‘T’——Telegraf 的核心使命。<br/>
+                    2. **四阶段插件管道（Plugin Pipeline）**：<br/>
+                    - **Inputs**：负责从各种数据源拉取（Pull）或监听（Push）数据，支持从操作系统 `/proc` 到 MQTT、Kafka、Redis、MySQL 慢日志等；<br/>
+                    - **Processors**：在内存中对 Metric 做即时清洗与字段重命名；<br/>
+                    - **Aggregators**：在边缘节点做初步的聚合降采样（例如每 10 秒算一次均值），减轻中心服务器压力；<br/>
+                    - **Outputs**：支持批量投递，且支持多路扇出（Fan-out）。<br/>
+                    3. **核心工程机制：内存缓冲（Buffer Limit）与批处理（Batch Size）**：<br/>
+                    - 重点强调 `metric_buffer_limit`，它是物联网弱网环境下的‘救命绳’。当网络暂时断开时，Telegraf 会在内存环形队列中缓存数据，等待网络恢复后自动 Flush，保证断网不丢点。<br/>
+                    4. **引出下文 Slide 21/22**：对于常规系统运维和 IoT 网关，Telegraf 是最优选；但对于企业级业务系统（如电商、金融交易链路），我们往往需要在 Java 业务代码中直接写入时序数据。下一页 Slide 21，我们将正式进入 **Java / Spring Boot SDK 与 InfluxDB 异步批写入实战**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '21.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '19.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 28 - 异常检测与时序告警规则引擎实战 (Time-Series Anomaly Detection, Deadman Checks &amp; Alerting)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-rose/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-triangle-exclamation text-timeseries-600"></i>
+                <span>Part 03 · 时序数据降采样、生命周期与高可用架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                异常检测与时序告警规则引擎实战
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Time-Series Anomaly Detection: Static Thresholds, Derivatives ($\Delta y/\Delta t$), Dynamic Z-Score &amp; Deadman Watchdogs
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Core Anomaly Detection Mathematical Models -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line-up text-accent-rose"></i>
+                        时序异常检测三大核心数学模型
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-mono text-[10px] font-bold">Detection Models</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        单纯依靠静态绝对阈值无法应对复杂的物理环境与业务潮汐。工业级时序告警引擎融合了<strong>多维度数学检测算子</strong>：
+                    </p>
+
+                    <!-- Detection Models Comparison Grid -->
+                    <div class="space-y-1.5 my-1.5 font-mono text-[10px]">
+                        
+                        <!-- Model 1: Static Threshold -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm flex items-start gap-2.5">
+                            <div class="w-6 h-6 rounded-lg bg-rose-100 text-rose-700 font-bold flex items-center justify-center shrink-0 text-[10px] mt-0.5">
+                                1
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800 text-[10.5px] font-sans">静态阈值越界 (Threshold Breach)</span>
+                                    <span class="text-[8.5px] text-rose-600 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">$x(t) > T_{\text{crit}}$</span>
+                                </div>
+                                <p class="text-[9px] text-slate-500 font-sans mt-0.5">
+                                    硬性安全红线检查。适用于<strong>物理极限边界</strong>（如电池最高温超过 $60^\circ\text{C}$ 或 CPU 利用率持续 $> 95\%$）。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Model 2: Derivative & Rate of Change -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm flex items-start gap-2.5">
+                            <div class="w-6 h-6 rounded-lg bg-amber-100 text-amber-700 font-bold flex items-center justify-center shrink-0 text-[10px] mt-0.5">
+                                2
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800 text-[10.5px] font-sans">一阶导数与温升速率 (Derivative / Rate)</span>
+                                    <span class="text-[8.5px] text-amber-600 bg-amber-50 px-1 py-0.5 rounded border border-amber-200">$\frac{dx}{dt} > \theta_{\text{rate}}$</span>
+                                </div>
+                                <p class="text-[9px] text-slate-500 font-sans mt-0.5">
+                                    捕获突变加速度。即使温度目前仅 $45^\circ\text{C}$，若在 10 秒内暴涨 $10^\circ\text{C}$（斜率剧变），立即触发电池热失控前兆预警！
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Model 3: Dynamic Baseline / Z-Score -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm flex items-start gap-2.5">
+                            <div class="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center shrink-0 text-[10px] mt-0.5">
+                                3
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800 text-[10.5px] font-sans">动态基线与统计偏离 ($3\sigma$ / Z-Score)</span>
+                                    <span class="text-[8.5px] text-indigo-600 bg-indigo-50 px-1 py-0.5 rounded border border-indigo-200">$|Z| > 3.0$</span>
+                                </div>
+                                <p class="text-[9px] text-slate-500 font-sans mt-0.5">
+                                    自适应业务潮汐周期（如日/周波动）。依据滑动历史窗口自动计算均值 $\mu$ 与方差 $\sigma$，对偏离基线 3 倍标准差的异常突刺自动报警。
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Mathematical Formula Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-rose"></div>
+                        <div class="text-rose-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-square-root-variable mr-1"></i> 动态 Z-Score 偏离度数学判据：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Adaptive Anomaly</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            $$Z(t) = \frac{x(t) - \mu_{\Delta t}}{\sigma_{\Delta t}} = \frac{x(t) - \frac{1}{N}\sum_{i=1}^N x_i}{\sqrt{\frac{1}{N}\sum_{i=1}^N (x_i - \mu_{\Delta t})^2}} \quad \implies \quad \text{Alert if } |Z(t)| > 3.0$$
+                            <span class="text-slate-400 block mt-0.5 text-[8.5px]">
+                                动态基线有效解决了固定阈值在白天高峰误报、在凌晨低谷漏报的传统运维顽疾！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Key Advantage -->
+                    <div class="space-y-1 text-[10.5px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[9px] shrink-0 mt-0.5">✓</span>
+                            <div><strong>复合规则布尔组合</strong>：生产中通常采用 <code>(Temp &gt; 55 AND Rate &gt; 0.5) OR (Z &gt; 3.5)</code> 进行高保真度精准预警。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Deadman Watchdogs, Pipeline Script & Alert Convergence -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-heart-crack text-accent-cyan"></i>
+                        静默丢失检测 (Deadman) 与规则管道
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Deadman Pipeline</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当设备掉电或网络完全瘫痪时，因<strong>没有任何新数据上报</strong>，常规阈值算子将彻底失效！TSDB 通过<strong>心跳静默检测（Deadman Watchdog）</strong>实现掉线保活监控：
+                    </p>
+
+                    <!-- Flux Alerting Pipeline Code Snippet -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                        <div class="text-cyan-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-terminal mr-1"></i> deadman_alert_rule.flux 告警管道：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">InfluxDB Flux Rule</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-indigo-400 font-bold">import</span> <span class="text-emerald-300">"influxdata/influxdb/monitor"</span><br/>
+                            <span class="text-indigo-400 font-bold">import</span> <span class="text-emerald-300">"alert"</span><br/>
+                            <br/>
+                            <span class="text-slate-500">// 1. 数据流提取与滑动窗口判定</span><br/>
+                            <span class="text-purple-400 font-bold">from</span>(bucket: <span class="text-emerald-300">"telematics-raw"</span>)<br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-cyan-400 font-bold">range</span>(start: <span class="text-amber-300">-15m</span>)<br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-cyan-400 font-bold">filter</span>(fn: (r) =&gt; r._measurement == <span class="text-emerald-300">"heartbeat"</span>)<br/>
+                            &nbsp;&nbsp;<span class="text-slate-500">// 2. Deadman 检测算子: 若连续 3 分钟上报点数 count &lt;= 0，触发 CRITICAL</span><br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-rose-400 font-bold">monitor.deadman</span>(<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;threshold: <span class="text-cyan-300">0</span>,&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 零上报阈值</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;every: <span class="text-cyan-300">1m</span>,&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 每 1 分钟周期巡检</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;staleDuration: <span class="text-amber-300">3m</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 允许最大静默窗口 3 分钟</span><br/>
+                            &nbsp;&nbsp;)<br/>
+                            &nbsp;&nbsp;<span class="text-slate-500">// 3. Webhook 异步分发推送 (企业微信 / 钉钉 / PagerDuty)</span><br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-emerald-400 font-bold">alert.endpoint</span>(url: <span class="text-emerald-300">"https://api.ops.company.com/webhook/deadman"</span>)()
+                        </p>
+                    </div>
+
+                    <!-- Alert Storm Suppression Mechanisms -->
+                    <div class="grid grid-cols-2 gap-2 text-[10px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-bell-slash text-rose-600 mr-1"></i> 告警抖动抑制 (Flap Dampening)</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">在边界反复震荡时，要求<strong>连续 N 次越界</strong>才触发，恢复需稳定连续 M 次。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-arrows-to-circle text-accent-indigo mr-1"></i> 告警收敛与根因聚合</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">机房断电时抑制上千个微服务警报，仅向上推发单条<strong>“机房总供电中断”</strong>根因告警。</span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-rose-50 via-amber-50 to-indigo-50 border border-rose-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-circle-check text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>Part 03 时序存储与计算全单元闭环：</strong><br/>
+                            至此，我们完整攻克了<strong>数学降采样金字塔、自动化 Task 管道、Drop-Shard 物理释放、存算分离集群、端边云协同与智能告警引擎</strong>的完整体系！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">28</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[70.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="27.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">异常检测与时序告警规则引擎实战</span>
+            <a href="29.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="27.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="29.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员掌握工业级时序异常检测与告警风暴治理：</span>
+                    “向学员做深度技术与生产实操剖析：<br/>
+                    1. **三大算法模型的工程落地（左侧）**：<br/>
+                    - **静态阈值（Threshold）**：最简单，但只适合做物理硬红线（如 $T > 60^\circ\text{C}$）；<br/>
+                    - **一阶导数（Derivative）**：非常关键！在车联网电池监控中，电池自燃前通常会有剧烈温升速率（例如每秒升温 $> 0.5^\circ\text{C}$），通过检测斜率可以在温度到达危险线之前提前几分钟报警抢救；<br/>
+                    - **动态基线（Z-Score / 3-Sigma）**：用于电商 QPS、网站访问量等潮汐指标，自动消除白天高、晚上低的误报。<br/>
+                    2. **Deadman 静默丢失检测的致命盲区（核心考点）**：<br/>
+                    - 很多初学者写告警只写 `WHERE val > 90`。但如果服务器死机、网线被挖断或者设备掉电，它**根本不再发任何数据包**，上面的 SQL 条件永远不会满足！<br/>
+                    - 必须通过 `monitor.deadman()` 显式巡检：如果窗口期内的上报记录数等于 0，立即触发最高级别的离线告警！<br/>
+                    3. **告警治理（防风暴与收敛）**：<br/>
+                    - 生产环境中最忌讳的是‘告警狼来了’（Alert Fatigue）。必须配置 **Flap Dampening（防抖动抑制）** 与 **Root Cause Convergence（根因收敛）**，避免半夜收到上万条无意义的轰炸短信。<br/>
+                    4. **引出下文 Part 04**：至此，我们圆满完成了 Part 03 的所有内容！从下一页 Slide 29 开始，我们将正式进入 **Part 04：IoT 车联网与云原生微服务可观测性实战（百万车联网架构、OpenTelemetry 三支柱、Prometheus/Grafana 监控流水线）！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '29.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '27.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

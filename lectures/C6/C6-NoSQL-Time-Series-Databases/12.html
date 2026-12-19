@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 12 - 分片、分片组与四级压缩生命周期 (Shards, Shard Groups & Compaction Lifecycle)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cubes-stacked text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分片、分片组与四级压缩生命周期
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Shards, Shard Groups, Compaction Levels L1–L4 &amp; Retention Lifecycle
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Shards & Shard Groups Topology -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-network-wired text-accent-indigo"></i>
+                        时空分区拓扑：Shard Group 与 Shard
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">Partitioning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        InfluxDB 采用<strong>两级时空分片模型</strong>。数据首先按时间窗口划分为逻辑的 <strong>Shard Group</strong>，再按 Series Key 的哈希值分散到物理的 <strong>Shard</strong> 中，从而将连续时间流切分为彼此隔离的自包含单元。
+                    </p>
+
+                    <!-- Shard Hierarchy Topology Visual -->
+                    <div class="bg-slate-900 p-3.5 rounded-xl shadow-inner font-mono text-[10px] text-slate-300 my-2 relative overflow-hidden group">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-2 flex items-center justify-between">
+                            <span><i class="fa-solid fa-timeline mr-1"></i> 时间轴连续划分 (Shard Groups by Time Window)</span>
+                            <span class="text-[9px] bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700 text-slate-400">Default: 1d / 7d</span>
+                        </div>
+                        
+                        <div class="grid grid-cols-3 gap-2 text-center text-[9px]">
+                            <div class="bg-slate-800/90 p-2 rounded border border-slate-700">
+                                <div class="text-slate-400 font-bold pb-1 border-b border-slate-700">Group 1 (Day 1)</div>
+                                <div class="mt-1.5 flex justify-around text-indigo-300 font-bold">
+                                    <span class="bg-slate-900 px-1.5 py-0.5 rounded border border-indigo-500/30">Shard 1</span>
+                                    <span class="bg-slate-900 px-1.5 py-0.5 rounded border border-indigo-500/30">Shard 2</span>
+                                </div>
+                            </div>
+                            <div class="bg-slate-800/90 p-2 rounded border border-slate-700">
+                                <div class="text-slate-400 font-bold pb-1 border-b border-slate-700">Group 2 (Day 2)</div>
+                                <div class="mt-1.5 flex justify-around text-indigo-300 font-bold">
+                                    <span class="bg-slate-900 px-1.5 py-0.5 rounded border border-indigo-500/30">Shard 3</span>
+                                    <span class="bg-slate-900 px-1.5 py-0.5 rounded border border-indigo-500/30">Shard 4</span>
+                                </div>
+                            </div>
+                            <div class="bg-slate-800/90 p-2 rounded border border-slate-700">
+                                <div class="text-slate-400 font-bold pb-1 border-b border-slate-700">Group 3 (Day 3)</div>
+                                <div class="mt-1.5 flex justify-around text-indigo-300 font-bold">
+                                    <span class="bg-slate-900 px-1.5 py-0.5 rounded border border-indigo-500/30">Shard 5</span>
+                                    <span class="bg-slate-900 px-1.5 py-0.5 rounded border border-indigo-500/30">Shard 6</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mt-2.5 pt-2 border-t border-slate-800 text-[9px] text-slate-400 flex items-center justify-between">
+                            <span>物理对应：<code>~/.influxdbv2/engine/data/&lt;bucket&gt;/&lt;group_id&gt;/&lt;shard_id&gt;/*.tsm</code></span>
+                        </div>
+                    </div>
+
+                    <!-- Architectural Highlights -->
+                    <div class="space-y-2 text-[11px] text-slate-600 mt-1">
+                        <div class="flex items-start gap-2">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[9px] shrink-0 mt-0.5">1</span>
+                            <div>
+                                <strong class="text-slate-800">完全自包含的独立存储体</strong>：每个 Shard 拥有独立的 WAL、Cache、TSI 倒排索引和 TSM 文件集合，彼此之间无任何物理锁竞争。
+                            </div>
+                        </div>
+                        <div class="flex items-start gap-2">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[9px] shrink-0 mt-0.5">2</span>
+                            <div>
+                                <strong class="text-slate-800">查询剪枝 (Partition Pruning)</strong>：根据查询的时间范围（`time &gt;= now() - 2h`）直接跳过无关的 Shard Group，实现数万倍读放大削减。
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="mt-3 p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-[10px] text-indigo-900 flex items-center gap-2.5">
+                        <i class="fa-solid fa-trash-can text-indigo-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>保留策略 (Retention Policy) 的底层杀手锏：</strong><br/>
+                            当整个 Shard Group 的数据超过保留期限（TTL）时，系统执行 <code>rm -rf &lt;shard_dir&gt;</code> 瞬间完成物理删除，零写日志、零锁等待、零磁盘空洞！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Compaction Levels L1 ~ L4 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-arrows-split-up-and-left text-accent-purple"></i>
+                        TSM 四级合并压缩流水线 (Levels 1–4)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 font-mono text-[10px] font-bold">Compaction</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为平衡<strong>高吞吐低延迟写入</strong>与<strong>极限读取压缩比</strong>，InfluxDB 设计了分级归并压缩机制，后台线程池异步将零散小文件逐步压实为紧凑的只读大文件：
+                    </p>
+
+                    <!-- 4 Compaction Steps -->
+                    <div class="space-y-2 my-2">
+                        <!-- Level 1 -->
+                        <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-cyan-100 text-cyan-700 font-bold font-mono text-xs flex items-center justify-center shrink-0">L1</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs font-bold text-slate-800">Level 1: 内存 Cache 刷盘 (Snapshot Flush)</span>
+                                    <span class="text-[9px] font-mono text-cyan-600 bg-cyan-50 px-1.5 py-0.5 rounded">只读小文件 (&lt;25MB)</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5">当 Cache 达到阈值或定时触发，将内存数据转换为独立的只读 TSM 文件并截断 WAL。</p>
+                            </div>
+                        </div>
+
+                        <!-- Level 2 -->
+                        <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-teal-100 text-teal-700 font-bold font-mono text-xs flex items-center justify-center shrink-0">L2</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs font-bold text-slate-800">Level 2: 小文件快速合并 (Small File Merge)</span>
+                                    <span class="text-[9px] font-mono text-teal-600 bg-teal-50 px-1.5 py-0.5 rounded">合并至多 8 个 L1</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5">将多个相邻的 L1 文件按 Series Key 与时间顺序合并重写，生成至多 256MB 的 L2 文件。</p>
+                            </div>
+                        </div>
+
+                        <!-- Level 3 -->
+                        <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 font-bold font-mono text-xs flex items-center justify-center shrink-0">L3</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs font-bold text-slate-800">Level 3: 大块优化与墓碑清理 (Tombstone Purge)</span>
+                                    <span class="text-[9px] font-mono text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded">重构 Block 边界</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5">合并 L2 文件，彻底物理消除已标记删除的 Tombstone 记录，重新优化时序 Block 索引结构。</p>
+                            </div>
+                        </div>
+
+                        <!-- Level 4 -->
+                        <div class="p-2.5 rounded-xl bg-white border border-purple-200 shadow-sm flex items-center gap-3">
+                            <div class="w-7 h-7 rounded-lg bg-purple-100 text-purple-700 font-bold font-mono text-xs flex items-center justify-center shrink-0">L4</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs font-bold text-slate-800">Level 4: 全量归并冻结 (Full Compaction / Cold)</span>
+                                    <span class="text-[9px] font-mono text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded font-bold">最终静态形态 (2GB)</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 mt-0.5">对已关闭写入的历史 Shard 进行全量归并。生成不可变的大 TSM 文件，达到物理压缩极限。</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="p-2 bg-slate-200/70 rounded-lg text-[10px] text-slate-700 flex items-center justify-between font-mono">
+                        <span><i class="fa-solid fa-gauge-high text-timeseries-600 mr-1"></i> I/O 节流控制：<code>max-concurrent-compactions</code></span>
+                        <span class="text-slate-500">避免压缩线程打满磁盘吞吐</span>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">12</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[30.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="11.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分片、分片组与四级压缩生命周期</span>
+            <a href="13.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="11.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="13.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解时序存储的宏观分片与文件生命周期：</span>
+                    “向学员深入剖析 InfluxDB 的分片与文件生命周期：<br/>
+                    1. **从微观到宏观**：上一页我们讲了 1 个 bit 的压缩（微观算法），这一页我们要看宏观结构：这些压缩后的数据块是如何落盘与组织的？答案就是 **Shard（分片）** 与 **Shard Group（分片组）**。<br/>
+                    2. **为什么要有 Shard Group？**：时序数据最大的特点是具有强烈的生命周期。传统的 MySQL 做数据过期删除（TTL）要发巨大的 DELETE 语句，导致死锁与磁盘碎片；而 InfluxDB 直接把一个星期的数据封装在一个 Shard Group 文件夹里。过期时，后台直接调用操作系统的 `rm -rf` 瞬间干掉整个目录，零日志开销，毫秒级释放数百 GB 物理磁盘！<br/>
+                    3. **四级 Compaction 的精妙设计**：<br/>
+                    - **L1**：内存 Cache 满了，先闪电般写成小文件，保证写入吞吐；<br/>
+                    - **L2 / L3**：后台闲暇时把小文件合并，理顺 Series Key，把标记删除的 Tombstone 彻底从物理上抠掉；<br/>
+                    - **L4 (Full Compaction)**：数据变冷、写入关闭后，全量归并为一个不可变的大 TSM 文件。此时文件结构最规整、压缩率达到巅峰。<br/>
+                    4. **承上启下**：虽然 TSM 树和分片架构很精妙，但它强依赖 TSI 倒排索引，在序列基数破千万时依然会 OOM。下一页 Slide 13，我们将正式见证 **InfluxDB 3.0 的革命性突破——全面拥抱 Rust 与 Apache Arrow 列式引擎**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '13.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '11.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

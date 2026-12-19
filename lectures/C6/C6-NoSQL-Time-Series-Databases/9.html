@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 09 - InfluxDB 1.x/2.x 经典存储引擎：WAL、Cache 与 TSM 树 (Classic TSM Storage Engine Architecture)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+        
+        /* Flowchart animation classes */
+        .flow-line {
+            animation: flowDash 2s linear infinite;
+        }
+        @keyframes flowDash {
+            from { stroke-dashoffset: 10; }
+            to { stroke-dashoffset: 0; }
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-4">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-2">
+                <i class="fa-solid fa-server text-timeseries-600"></i>
+                <span>Part 02 · 存储引擎演进：从 TSM 到 InfluxDB 3.0</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                InfluxDB 1.x/2.x 经典存储引擎：WAL、Cache 与 TSM 树
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Classic TSM Storage Engine Architecture: Write Ahead Log, In-Memory Cache &amp; Time-Structured Merge Tree
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5 mb-2 flex-1">
+            
+            <div class="lg:col-span-5 flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-timeseries-600"></i>
+                        InfluxDB 经典写入流水线
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[10px] font-bold">Write Pipeline</span>
+                </div>
+
+                <div class="flex-1 flex flex-col items-center justify-center py-4">
+                    
+                    <!-- Line Protocol Request -->
+                    <div class="w-full max-w-[280px] bg-slate-800 text-white rounded-xl border border-slate-700 p-3 shadow-lg relative z-10 flex flex-col items-center justify-center text-center group transition-transform hover:-translate-y-1">
+                        <i class="fa-solid fa-code text-accent-cyan text-lg mb-1"></i>
+                        <span class="text-[11px] font-bold">Line Protocol 写入请求</span>
+                        <span class="text-[9px] font-mono text-slate-400 mt-0.5">(Batch POST Request)</span>
+                    </div>
+
+                    <!-- SVG Splitting Arrows -->
+                    <svg width="280" height="40" class="text-slate-300 relative z-0 -my-1" style="overflow: visible;">
+                        <path d="M 140,0 L 140,20 L 50,20 L 50,40" fill="transparent" stroke="currentColor" stroke-width="2" stroke-dasharray="4,2" class="flow-line"/>
+                        <path d="M 140,0 L 140,20 L 230,20 L 230,40" fill="transparent" stroke="currentColor" stroke-width="2" stroke-dasharray="4,2" class="flow-line"/>
+                        <polygon points="46,36 54,36 50,42" fill="currentColor" />
+                        <polygon points="226,36 234,36 230,42" fill="currentColor" />
+                    </svg>
+
+                    <!-- WAL and Cache Row -->
+                    <div class="w-full max-w-[340px] flex justify-between gap-4 relative z-10">
+                        <!-- WAL -->
+                        <div class="flex-1 bg-amber-50 rounded-xl border border-amber-200 p-3 shadow-sm flex flex-col items-center justify-center text-center group transition-transform hover:-translate-y-1">
+                            <i class="fa-solid fa-hard-drive text-amber-500 text-lg mb-1"></i>
+                            <span class="text-[11px] font-bold text-amber-900 leading-tight">Write Ahead Log<br/>(WAL)</span>
+                            <span class="text-[8px] text-amber-700 mt-1 bg-amber-100 px-1.5 py-0.5 rounded">fsync 顺序落盘保障</span>
+                        </div>
+
+                        <!-- Cache -->
+                        <div class="flex-1 bg-sky-50 rounded-xl border border-sky-200 p-3 shadow-sm flex flex-col items-center justify-center text-center group transition-transform hover:-translate-y-1">
+                            <i class="fa-solid fa-memory text-sky-500 text-lg mb-1"></i>
+                            <span class="text-[11px] font-bold text-sky-900 leading-tight">InfluxDB Cache<br/>(内存缓冲)</span>
+                            <span class="text-[8px] text-sky-700 mt-1 bg-sky-100 px-1.5 py-0.5 rounded">按 Series Key 分组</span>
+                        </div>
+                    </div>
+
+                    <!-- Down Arrow from Cache to TSM -->
+                    <div class="w-full max-w-[340px] flex justify-end relative z-0 -my-1 pr-6">
+                        <div class="flex flex-col items-center relative mr-12">
+                            <svg width="20" height="40" class="text-slate-300" style="overflow: visible;">
+                                <path d="M 10,0 L 10,40" fill="transparent" stroke="currentColor" stroke-width="2" stroke-dasharray="4,2" class="flow-line"/>
+                                <polygon points="6,36 14,36 10,42" fill="currentColor" />
+                            </svg>
+                            <div class="absolute top-1/2 left-4 transform -translate-y-1/2 whitespace-nowrap text-[9px] font-mono text-timeseries-600 font-bold bg-white px-1">
+                                定时 Flush (L1 Compaction)
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TSM Files -->
+                    <div class="w-full max-w-[280px] bg-emerald-50 rounded-xl border border-emerald-200 p-3 shadow-sm relative z-10 flex flex-col items-center justify-center text-center group transition-transform hover:-translate-y-1 ml-auto mr-4">
+                        <i class="fa-solid fa-table-columns text-emerald-600 text-lg mb-1"></i>
+                        <span class="text-[11px] font-bold text-emerald-900 leading-tight">TSM Files (Columnar)<br/>物理数据文件</span>
+                        <span class="text-[8px] text-emerald-700 mt-1 bg-emerald-100 px-1.5 py-0.5 rounded">按 Series 聚合, 块级差分压缩</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="lg:col-span-7 flex flex-col gap-4">
+                
+                <div class="rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow flex-1 flex flex-col">
+                    <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                        <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                            <i class="fa-solid fa-microchip text-slate-500"></i>
+                            核心引擎组件解析 (Core Components)
+                        </h3>
+                    </div>
+
+                    <div class="flex-1 space-y-3">
+                        
+                        <!-- WAL Card -->
+                        <div class="bg-white p-3.5 rounded-xl border border-amber-200 shadow-sm flex items-start gap-3 group hover:border-amber-400 transition-colors">
+                            <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 mt-0.5">
+                                <i class="fa-solid fa-hard-drive"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                    Write Ahead Log (WAL)
+                                    <span class="text-[9px] font-mono text-amber-600 bg-amber-50 px-1 rounded border border-amber-200">Durability</span>
+                                </h4>
+                                <p class="text-[11px] text-slate-600 leading-relaxed">
+                                    针对崩溃恢复的<strong>只追加日志 (Append-Only)</strong>。收到写入请求后，引擎先将其追加至 WAL 文件。由于是纯顺序写入，系统利用 <code class="font-mono text-slate-800 bg-slate-100 px-0.5 rounded">fsync()</code> 极速落盘，随后立即向客户端返回成功，保证极高吞吐的同时不丢失数据。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Cache Card -->
+                        <div class="bg-white p-3.5 rounded-xl border border-sky-200 shadow-sm flex items-start gap-3 group hover:border-sky-400 transition-colors">
+                            <div class="w-8 h-8 rounded-lg bg-sky-100 text-sky-600 flex items-center justify-center shrink-0 mt-0.5">
+                                <i class="fa-solid fa-memory"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                    Cache (内存缓冲)
+                                    <span class="text-[9px] font-mono text-sky-600 bg-sky-50 px-1 rounded border border-sky-200">In-Memory</span>
+                                </h4>
+                                <p class="text-[11px] text-slate-600 leading-relaxed">
+                                    当前未落盘 WAL 数据的<strong>纯内存副本</strong>。在内存中以 <code class="font-mono text-slate-800 bg-slate-100 px-0.5 rounded">SeriesKey -> TimeRange -> Uncompressed Values</code> 的结构组织。查询发生时，引擎会将 Cache 中的热数据与磁盘上的 TSM 历史数据合并后返回，保证瞬时一致性。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- TSM Card -->
+                        <div class="bg-white p-3.5 rounded-xl border border-emerald-200 shadow-sm flex items-start gap-3 group hover:border-emerald-400 transition-colors">
+                            <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0 mt-0.5">
+                                <i class="fa-solid fa-table-columns"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-900 mb-1 flex items-center gap-2">
+                                    Time-Structured Merge Tree (TSM)
+                                    <span class="text-[9px] font-mono text-emerald-600 bg-emerald-50 px-1 rounded border border-emerald-200">Columnar</span>
+                                </h4>
+                                <p class="text-[11px] text-slate-600 leading-relaxed">
+                                    专为时序数据深度优化的<strong>列式文件格式</strong>（扩展自 LSM-Tree 思想）。它将同一时间序列 (Series) 的数据在物理磁盘上聚拢并按时间严格排序，彻底避免了随机读取。底层采用极高压缩比的算法（Gorilla/位压缩）进行块级压缩。
+                                </p>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">09</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[22.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="8.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">InfluxDB 经典存储引擎：WAL、Cache 与 TSM 树</span>
+            <a href="10.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="8.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="10.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 开启 Part 02：引导学员理解 InfluxDB 经典写入流水线：</span>
+                    “向学员做解构说明：<br/>
+                    1. **Part 02 开篇**：欢迎进入 Part 02，这是本讲最硬核的部分——时序数据库底层存储引擎演进！<br/>
+                    2. **为什么需要三级组件（WAL -> Cache -> TSM）？**：<br/>
+                    - 时序数据是海量高频追加的。如果每次写入都直接修改硬盘上结构化的数据文件，磁盘 IOPS 会瞬间爆炸。<br/>
+                    - **WAL 负责保命与提速**：数据一来，先无脑顺序追加到 WAL（相当于写日志）。顺序写的速度极快，只要 `fsync` 落盘，就算服务器断电，数据也不会丢。<br/>
+                    - **Cache 负责缓冲与查询**：写完 WAL 后，在内存 Cache 中更新热数据，方便用户立刻能查到。<br/>
+                    - **TSM 负责终态归档**：内存满了怎么办？系统会在后台定时触发 Flush，把 Cache 中的数据打包压缩，变成查询极快的列式文件 TSM。<br/>
+                    3. **引出下文**：这条流水线解决了数据点（Field）的存储。但那些用于过滤的维度（Tag）怎么找呢？下一个 Slide 10 将详细解构 **TSI 时序索引与磁盘布局**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '10.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '8.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

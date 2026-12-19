@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 23 - 数据降采样数学模型与多分辨率存储 (Downsampling Mathematics &amp; Multi-Resolution Storage)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-amber/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-chart-area text-timeseries-600"></i>
+                <span>Part 03 · 时序数据降采样、生命周期与高可用架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                数据降采样数学模型与多分辨率存储
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Downsampling Mathematics: Statistical Aggregations, LTTB Visual Sampling &amp; Multi-Resolution Storage Pyramid
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Downsampling Mathematics & Statistical Models -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-calculator text-accent-cyan"></i>
+                        降采样数学统计模型与视觉采样 (LTTB)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-cyan-700 font-mono text-[10px] font-bold">Mathematical Model</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        降采样（Downsampling）是将高频时序在时间桶 $[T_s, T_e)$ 内通过数学算子映射为低频统计摘要的过程。单纯取平均值会<strong>掩盖瞬时毛刺与异常尖峰</strong>，工业级系统通常计算多元统计向量：
+                    </p>
+
+                    <!-- Mathematical Formula & Aggregation Vector -->
+                    <div class="p-3 bg-slate-900 rounded-xl font-mono text-[9.5px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                        <div class="text-cyan-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-square-root-variable mr-1"></i> 多维统计摘要向量 $\mathbf{S}_{\Delta t}$：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Rollup Tuple</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            $$\mathbf{S}_{\Delta t} = \Big\langle \bar{x}, x_{\min}, x_{\max}, \sum x, N, x_{\text{first}}, x_{\text{last}}, P_{95}, P_{99} \Big\rangle$$
+                            <span class="text-slate-400 block mt-1 text-[9px]">
+                                其中 $\bar{x} = \frac{1}{N}\sum_{i=1}^N x_i$（均值），$x_{\min}/\max$ 保留极值边界，$P_{99}$ 捕获长尾延迟。
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- LTTB Algorithm Note -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10px] space-y-1">
+                        <div class="flex items-center justify-between font-bold text-slate-800">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-draw-polygon text-accent-indigo"></i>
+                                LTTB (Largest Triangle Three Buckets) 视觉降采样
+                            </span>
+                            <span class="text-[8.5px] font-mono bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded border border-indigo-200">Visual Preservation</span>
+                        </div>
+                        <p class="text-slate-600 text-[9.5px] font-sans leading-relaxed">
+                            当面向前端渲染时，统计均值会导致折线平滑失真。LTTB 算法在每三个相邻分桶间计算<strong>面积最大的几何三角形顶点</strong>，在缩减 90% 像素点的同时完美保留原始波形的波峰、波谷与瞬态突变！
+                        </p>
+                    </div>
+
+                    <!-- Performance Benefit Data Points -->
+                    <div class="grid grid-cols-2 gap-2 text-[10px] font-mono mt-1">
+                        <div class="p-2 rounded-lg bg-emerald-50/70 border border-emerald-200 text-emerald-900">
+                            <span class="font-bold block"><i class="fa-solid fa-database text-emerald-600 mr-1"></i> 存储体积削减 99.7%</span>
+                            <span class="text-[9px] text-emerald-700 font-sans mt-0.5 block">1 秒级采样点降至 5 分钟 Rollup，单序列年数据量从 3150 万降至 10.5 万行。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-cyan-50/70 border border-cyan-200 text-cyan-900">
+                            <span class="font-bold block"><i class="fa-solid fa-bolt text-cyan-600 mr-1"></i> 查询扫描提速 300+ 倍</span>
+                            <span class="text-[9px] text-cyan-700 font-sans mt-0.5 block">月度趋势大屏渲染从 15 秒阻塞大幅压降至 40 毫秒以内。</span>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Multi-Resolution Pyramid & Lifecycle Stratification -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cubes text-accent-amber"></i>
+                        多分辨率时序金字塔 (Storage Pyramid)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-amber-100 border border-amber-200 text-amber-800 font-mono text-[10px] font-bold">Multi-Resolution</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        根据<strong>数据价值衰减定律</strong>，时序数据随时间推移由“微观实时诊断”向“宏观趋势规划”演进，企业需构建阶梯式多分辨率存储金字塔：
+                    </p>
+
+                    <!-- Multi-Resolution Pyramid Visual Component -->
+                    <div class="my-1.5 space-y-1.5 font-mono text-[10px]">
+                        
+                        <!-- Tier 1: Cold / Low-Res -->
+                        <div class="p-2 rounded-xl bg-purple-50/90 border border-purple-200 shadow-sm flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded bg-purple-600 text-white font-bold flex items-center justify-center text-[9px] shrink-0">冷</span>
+                                <div>
+                                    <span class="font-bold text-purple-900 font-sans text-xs">低分辨率 (1h / 1d Rollup)</span>
+                                    <span class="text-[9px] text-purple-700 font-sans block">跨季度宏观趋势、容量规划与成本分摊</span>
+                                </div>
+                            </div>
+                            <div class="text-right text-[9px] text-purple-800 font-bold">
+                                <span>保留 3 年 (RP_3y)</span><br/>
+                                <span class="text-[8.5px] text-purple-600 font-normal">8,760 点/年</span>
+                            </div>
+                        </div>
+
+                        <!-- Tier 2: Warm / Mid-Res -->
+                        <div class="p-2 rounded-xl bg-amber-50/90 border border-amber-200 shadow-sm flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded bg-amber-600 text-white font-bold flex items-center justify-center text-[9px] shrink-0">温</span>
+                                <div>
+                                    <span class="font-bold text-amber-900 font-sans text-xs">中分辨率 (5m Rollup)</span>
+                                    <span class="text-[9px] text-amber-700 font-sans block">月度报表分析、周环比波动与 SLA 审计</span>
+                                </div>
+                            </div>
+                            <div class="text-right text-[9px] text-amber-800 font-bold">
+                                <span>保留 90 天 (RP_90d)</span><br/>
+                                <span class="text-[8.5px] text-amber-600 font-normal">25,920 点/季</span>
+                            </div>
+                        </div>
+
+                        <!-- Tier 3: Hot / High-Res -->
+                        <div class="p-2 rounded-xl bg-emerald-50/90 border border-emerald-300 shadow-sm flex items-center justify-between ring-1 ring-emerald-400">
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded bg-emerald-600 text-white font-bold flex items-center justify-center text-[9px] shrink-0">热</span>
+                                <div>
+                                    <span class="font-bold text-emerald-900 font-sans text-xs">高分辨率 (1s 原生原始点)</span>
+                                    <span class="text-[9px] text-emerald-700 font-sans block">秒级实时告警、瞬态故障诊断与微服务根因定位</span>
+                                </div>
+                            </div>
+                            <div class="text-right text-[9px] text-emerald-800 font-bold">
+                                <span>保留 7 天 (RP_7d)</span><br/>
+                                <span class="text-[8.5px] text-emerald-600 font-normal">604,800 点/周</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Architectural Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-teal-50 to-indigo-50 border border-teal-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>核心架构法则：</strong><br/>
+                            绝不能将原始秒级数据无限期保留！<strong>多分辨率金字塔配合分级数据保留策略（Retention Policy）</strong> 是保障时序系统长治久安的核心底座！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">23</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[57.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="22.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">数据降采样数学模型与多分辨率存储</span>
+            <a href="24.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="22.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="24.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解 Part 03 的核心使命——用降采样拯救存储与查询：</span>
+                    “向学员做深度理论与工程剖析：<br/>
+                    1. **引言与承上启下**：在 Part 01 和 Part 02 中，我们解决了‘怎么高速存进数据库’和‘怎么用引擎压缩’的问题。但进入真实的生产运维，你会发现一个更严峻的挑战——**数据无限膨胀**！如果不降采样，单台设备一年就会产生 3150 万个点，10 万台设备就是 3 万亿个点，任何数据库都会被压垮。<br/>
+                    2. **剖析左侧降采样数学模型**：<br/>
+                    - **避坑核心**：很多初学者以为降采样就是算平均值（AVG）。这是极其危险的！在分布式系统中，如果只存平均延迟，你就会彻底漏掉突发的 P99 毛刺与超时异常；因此必须同时记录 Min、Max、Sum、Count 和分位数；<br/>
+                    - **LTTB 视觉算法**：如果前端要画折线图，平均值会把尖峰抹平，LTTB（最大三角形三桶算法）能用最少的点高度还原原始波形。<br/>
+                    3. **剖析右侧多分辨率时序金字塔（Pyramid）**：<br/>
+                    - **热层（7天）**：保留 1 秒原始精度，用于工程师排查当天的在线故障；<br/>
+                    - **温层（90天）**：保留 5 分钟 Rollup，用于周/月报表和业务大盘；<br/>
+                    - **冷层（3年）**：保留 1 小时宏观值，用于跨年容量规划与审计。<br/>
+                    4. **引出下文 Slide 24**：既然多分辨率金字塔这么好，我们在实际数据库中是如何自动实现这个滚算过程的呢？下一页 Slide 24，我们将深入剖析 **InfluxDB 的持续查询（Continuous Queries）与后台自动化 Task 任务管道！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '24.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '22.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

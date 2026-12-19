@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 30 - 车联网百万设备实时监控架构设计与落库建模 (Telematics Big Data Architecture &amp; InfluxDB Data Modeling)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-car-tunnel text-timeseries-600"></i>
+                <span>Part 04 · IoT 车联网与云原生微服务可观测性实战</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                车联网百万设备实时监控架构设计与落库建模
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Telematics Big Data Architecture: EMQX Gateway Cluster, Kafka Buffer, Flink Complex Event Processing &amp; InfluxDB Data Modeling
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: End-to-End Big Data Physical Pipeline -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-network-wired text-accent-cyan"></i>
+                        端到端百万车联网大数据物理流水线
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-cyan-700 font-mono text-[10px] font-bold">Pipeline Architecture</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为支撑 <strong>100 万辆车、1M QPS</strong> 的持续洪峰，系统采用“接入层削峰、消息总线解耦、双路流批分流”的企业级物理拓扑：
+                    </p>
+
+                    <!-- End-to-End Architecture Flow Visual -->
+                    <div class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 font-mono text-[9px] text-slate-300 my-1 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-diagram-project mr-1"></i> 车联网实时流式吞吐处理拓扑：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1 py-0.5 rounded">1M QPS Pipeline</span>
+                        </div>
+
+                        <!-- Step 1: Ingestion -->
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-cyan-950 text-cyan-400 font-bold flex items-center justify-center shrink-0 text-[8.5px]">1</span>
+                            <div class="flex-1 bg-slate-800/80 p-1.5 rounded border border-slate-700 flex justify-between items-center">
+                                <span class="font-bold text-cyan-300">100 万 T-Box 终端</span>
+                                <span class="text-[8.5px] text-slate-400">MQTT 5.0 / 5G 专网长连接 (Keep-Alive)</span>
+                            </div>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-arrow-down text-slate-500"></i> (高并发连接汇聚)</div>
+
+                        <!-- Step 2: Gateway & Message Bus -->
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-amber-950 text-amber-400 font-bold flex items-center justify-center shrink-0 text-[8.5px]">2</span>
+                            <div class="flex-1 bg-amber-950/40 p-1.5 rounded border border-amber-700/60 flex justify-between items-center text-amber-200">
+                                <div>
+                                    <span class="font-bold text-amber-300 block">EMQX 网关集群 $\rightarrow$ Kafka 分区总线</span>
+                                    <span class="text-[8px] text-amber-400/80">按 VIN 哈希打入 128 个 Kafka Partition 削峰填谷</span>
+                                </div>
+                                <span class="text-[8px] bg-amber-900/60 text-amber-300 px-1 py-0.5 rounded">分区有序</span>
+                            </div>
+                        </div>
+                        <div class="text-center text-slate-600 text-[8px] py-0 -my-1">│ &nbsp; <i class="fa-solid fa-code-fork text-indigo-400"></i> (双路并行分发)</div>
+
+                        <!-- Step 3: Dual-Stream Processing -->
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <div class="p-1.5 rounded bg-rose-950/40 border border-rose-800 text-rose-200">
+                                <span class="font-bold text-rose-300 block text-[9px]"><i class="fa-solid fa-bolt mr-1"></i> 实时预警流 (Flink CEP)</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block">滑动窗口计算单体压差与温升速率，毫秒级推发安全预警</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-emerald-950/40 border border-emerald-800 text-emerald-200">
+                                <span class="font-bold text-emerald-300 block text-[9px]"><i class="fa-solid fa-database mr-1"></i> 时序持久化 (Consumer)</span>
+                                <span class="text-[8px] text-slate-400 mt-0.5 block">微服务批量 5000 条打包 Gzip，高速落库 InfluxDB 3.0</span>
+                            </div>
+                        </div>
+
+                        <!-- Step 4: Downstream Presentation -->
+                        <div class="p-1.5 rounded bg-indigo-950/40 border border-indigo-700/60 text-indigo-200 text-center">
+                            <div class="flex items-center justify-center gap-1.5 font-bold text-indigo-300 text-[9px]">
+                                <i class="fa-solid fa-chart-line text-accent-cyan"></i>
+                                下游服务: Grafana 监控大屏 / 车主 App 实时状态 / 离线数据湖
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Key Mechanical Highlights -->
+                    <div class="space-y-1 text-[10px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">1</span>
+                            <div><strong>分区保序（Partition Ordering）</strong>：Kafka 以 <code>VIN</code> 作为 Partition Key，确保单车遥测严格按时间戳递增投递。</div>
+                        </div>
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">2</span>
+                            <div><strong>流存分离（Compute-Storage Decoupling）</strong>：安全报警绝不依赖数据库查询轮询，由 Flink 纯内存实时拦截！</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: InfluxDB Data Modeling & Schema Design -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-table-columns text-accent-indigo"></i>
+                        时序建模决策与 Line Protocol 生产设计
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Schema Modeling</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        车联网数据字段繁多，必须严格遵循 <strong>Tag（倒排索引/过滤维度）</strong> 与 <strong>Field（时序物理量）</strong> 的物理划分原则：
+                    </p>
+
+                    <!-- Tag vs Field Decision Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white my-1">
+                        <table class="w-full text-left text-[9.5px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">要素分类</th>
+                                    <th class="p-1.5 font-bold text-indigo-700">字段列表</th>
+                                    <th class="p-1.5 font-bold text-slate-700">建模依据与设计考量</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[9px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-rose-700 font-sans">Tag Set (元数据)</td>
+                                    <td class="p-1.5 text-slate-700">vin, model, fleet_id, region</td>
+                                    <td class="p-1.5 text-slate-500 font-sans">低基数或核心主键，用于 <code>WHERE</code> 精确索引过滤与车队分组。</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-cyan-700 font-sans">Field (浮点物理量)</td>
+                                    <td class="p-1.5 text-slate-700">speed, soc, batt_temp, volt_diff</td>
+                                    <td class="p-1.5 text-slate-500 font-sans">波动物理值，Gorilla XOR 极致位压缩，支持多维聚合计算。</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-emerald-700 font-sans">Field (整型/标志位)</td>
+                                    <td class="p-1.5 text-slate-700">motor_rpm, mileage, alarm_mask</td>
+                                    <td class="p-1.5 text-slate-500 font-sans">单调递增计数值与报警位掩码，采用 Varint/RLE 压缩。</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Production Line Protocol Code Snippet -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-code mr-1"></i> 车联网标准 Line Protocol 数据载荷：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Line Protocol</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-purple-400 font-bold">vehicle_telemetry</span>,<span class="text-rose-400">vin</span>=LSVAA218XN2019921,<span class="text-rose-400">model</span>=SU7_Max,<span class="text-rose-400">fleet</span>=Shanghai_VIP<br/>
+                            &nbsp;&nbsp;<span class="text-cyan-300">speed</span>=108.2,<span class="text-cyan-300">soc</span>=72.4,<span class="text-cyan-300">batt_temp_max</span>=39.1,<span class="text-cyan-300">motor_rpm</span>=7450i,<br/>
+                            &nbsp;&nbsp;<span class="text-cyan-300">cell_volt_max</span>=3.852,<span class="text-cyan-300">cell_volt_min</span>=3.841,<span class="text-cyan-300">insulation_r</span>=2500i<br/>
+                            &nbsp;&nbsp;<span class="text-amber-300">1740830400000000000</span>
+                        </p>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-cyan-50 to-indigo-50 border border-cyan-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>Schema 避坑法则：</strong><br/>
+                            <strong>绝不能将经纬度（GPS）设为 Tag！</strong> 浮点经纬度拥有近乎无限的取值，若设为 Tag 会在 10 分钟内引发十亿级序列基数爆炸，必须设为 Field 存入！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">30</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[75.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="29.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">车联网百万设备实时监控架构与建模</span>
+            <a href="31.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="29.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="31.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员掌握百万级车联网大数据架构与数据建模实战：</span>
+                    “向学员做深度技术与架构原理解析：<br/>
+                    1. **端到端物理流水线架构（左侧）**：<br/>
+                    - **接入层**：100 万车载 T-Box 使用 MQTT 协议直连 EMQX 集群，EMQX 通过规则引擎直接将数据写入 Kafka 分布式消息队列；<br/>
+                    - **分区保序**：特别强调 Kafka 必须用 `VIN` 作为 Partition Key，这样同一辆车的数据会顺序进入同一个分区，彻底避免多线程并发导致的时间乱序；<br/>
+                    - **双路分流**：一条路走 Flink 进行实时复杂事件处理（CEP），检测电池热失控前兆并在 500ms 内触发急停；另一条路走消费者微服务批量写入 InfluxDB，负责历史报表和 Grafana 监控大屏。<br/>
+                    2. **数据建模与 Tag/Field 物理划分（右侧核心考点）**：<br/>
+                    - **致命误区警示**：再次强调**绝不能把 GPS 经纬度设为 Tag**！很多新手认为按经纬度搜索很常见就建 Tag，但经纬度是连续浮点数，每辆车每秒都不一样，设为 Tag 会瞬间生成数十亿 Series Key 导致内存直接打崩！<br/>
+                    - 规范做法：`VIN`、`model`、`fleet` 设为 Tag；`speed`、`soc`、`voltage`、`latitude`、`longitude` 全部设为 Field。<br/>
+                    3. **引出下文 Slide 31**：掌握了车联网时序架构后，我们在云原生后端微服务领域该如何统一指标、日志与链路追踪呢？下一页 Slide 31，我们将深入探讨 **云原生可观测性三支柱：Metrics、Logs 与 Traces 及 OpenTelemetry 标准！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '31.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '29.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

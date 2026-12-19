@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 24 - InfluxDB 任务引擎与自动化降采样管道 (Continuous Queries vs. Scheduled Tasks for Rollups)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-clock-rotate-left text-timeseries-600"></i>
+                <span>Part 03 · 时序数据降采样、生命周期与高可用架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                InfluxDB 任务引擎与自动化降采样管道
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Continuous Queries (1.x) vs. Scheduled Task Engine: Cron Options, Offset Windows, Backfilling &amp; Bucket Rollups
+            </p>
+        </div>
+
+        <!-- Two Columns Layout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: CQ vs Task Engine Evolution & Offset Mechanics -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-gears text-accent-indigo"></i>
+                        从持续查询 (CQ) 到独立任务引擎 (Task)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">Engine Evolution</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        降采样不能依赖应用层定时轮询查算，必须由数据库<strong>后台常驻任务引擎自动化调度</strong>。InfluxDB 经历了从隐式持续查询到显式图灵完备 Task 的重大演进：
+                    </p>
+
+                    <!-- Evolution Comparison Table -->
+                    <div class="my-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[10px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">技术特性</th>
+                                    <th class="p-1.5 font-bold text-blue-700">1.x 持续查询 (Continuous Queries)</th>
+                                    <th class="p-1.5 font-bold text-timeseries-700">2.x / 3.x 独立任务引擎 (Task)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[9.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">触发形式</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">隐式 SQL 触发器，黑盒运行</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">显式声明 Cron / 周期，全状态可控</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">容错与重试</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">失败无重试，容易出现数据空洞</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">内置指数退避重试与失败告警</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-700 font-sans">历史回溯</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">无法原生回溯补算历史数据</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">支持 CLI 触发任意区间的 Backfilling</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Offset Mechanics Visual Card -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9.5px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-amber"></div>
+                        <div class="text-amber-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-hourglass-half mr-1"></i> 延迟数据漂移防漏解法：Offset 延迟开窗机制</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">Delay Guard</span>
+                        </div>
+                        <div class="text-[9px] text-slate-300 leading-relaxed">
+                            网络抖动会导致边缘设备延迟数分钟上报。若在 $T$ 整点立即计算 $[T-1h, T)$ 窗口，会导致**迟到点被永久漏算**！<br/>
+                            <span class="text-emerald-400 font-bold">解法：设置 <code>offset: 5m</code></span> $\rightarrow$ 引擎在 $T+5\text{m}$ 时刻才启动对 $[T-1h, T)$ 历史窗口的滚算，容忍 5 分钟网络迟到！
+                        </div>
+                    </div>
+
+                    <!-- Key Advantages Points -->
+                    <div class="space-y-1 text-[10.5px] text-slate-600 mt-1">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[9px] shrink-0 mt-0.5">1</span>
+                            <div><strong>幂等写入安全保障</strong>：时序数据基于 <code>SeriesKey + Timestamp</code> 覆盖，Task 重试与回溯执行天然幂等，不会产生重复脏数据。</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Production Task Script & Target Bucket Rollup Flow -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-code text-accent-cyan"></i>
+                        生产级自动化降采样 Task 脚本与管道
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Task Pipeline</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        通过声明式 Task 脚本将高频原始 Bucket 中的秒级数据聚合为 5 分钟统计摘要，并自动转存至长期保留策略的 <code>longterm-bucket</code>：
+                    </p>
+
+                    <!-- Task Flux Code Snippet -->
+                    <div class="p-3 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-cyan"></div>
+                        <div class="text-cyan-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-terminal mr-1"></i> downsample_telemetry_task.flux：</span>
+                            <span class="text-[8.5px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">InfluxDB Task</span>
+                        </div>
+                        <p class="leading-relaxed">
+                            <span class="text-slate-500">// 1. 任务调度元数据声明</span><br/>
+                            <span class="text-indigo-400 font-bold">option</span> task = {<br/>
+                            &nbsp;&nbsp;name: <span class="text-emerald-300">"downsample_telemetry_5m_rollup"</span>,<br/>
+                            &nbsp;&nbsp;every: <span class="text-cyan-300">1h</span>,&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 每 1 小时触发调度执行一次</span><br/>
+                            &nbsp;&nbsp;offset: <span class="text-amber-300">5m</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 偏移 5 分钟，等待网络延迟上报点</span><br/>
+                            }<br/>
+                            <br/>
+                            <span class="text-slate-500">// 2. 数据流提取、窗口聚合与目标 Bucket 投递</span><br/>
+                            <span class="text-purple-400 font-bold">from</span>(bucket: <span class="text-emerald-300">"raw-telemetry-bucket"</span>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500">// 来源：7 天短保留 Bucket</span><br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-cyan-400 font-bold">range</span>(start: -task.every - task.offset, stop: -task.offset)<br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-cyan-400 font-bold">filter</span>(fn: (r) =&gt; r._measurement == <span class="text-emerald-300">"telemetry"</span>)<br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-amber-300 font-bold">aggregateWindow</span>(every: <span class="text-cyan-300">5m</span>, fn: mean, createEmpty: <span class="text-rose-400">false</span>)<br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-indigo-400 font-bold">set</span>(key: <span class="text-emerald-300">"_measurement"</span>, value: <span class="text-emerald-300">"telemetry_5m_rollup"</span>)<br/>
+                            &nbsp;&nbsp;|&gt; <span class="text-emerald-400 font-bold">to</span>(bucket: <span class="text-emerald-300">"longterm-telemetry-bucket"</span>, org: <span class="text-emerald-300">"SJTU"</span>)&nbsp;&nbsp;<span class="text-slate-500">// 写入 90 天 Bucket</span>
+                        </p>
+                    </div>
+
+                    <!-- Flow Diagram Cards -->
+                    <div class="grid grid-cols-2 gap-2 text-[10px] font-mono my-1">
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-arrows-to-circle text-timeseries-600 mr-1"></i> 多算子并行 Rollup</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block">可通过多条管道同时输出 `_mean`、`_max`、`_min`，保证极值不丢失。</span>
+                        </div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200">
+                            <span class="font-bold text-slate-800 block"><i class="fa-solid fa-terminal text-accent-indigo mr-1"></i> CLI 回溯历史补算</span>
+                            <span class="text-[9px] text-slate-500 font-sans mt-0.5 block"><code>influx task retry --before ...</code> 轻松补齐停机维护期间的断档。</span>
+                        </div>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-1 p-2 bg-gradient-to-r from-teal-50 to-indigo-50 border border-teal-200 rounded-xl text-[10px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-lightbulb text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>核心防坑指南：</strong><br/>
+                            绝对禁止将降采样后的数据写回原始高频 Bucket！<strong>必须遵循“跨 Bucket 投递”原则</strong>，防止 Task 发生递归死循环计算并导致数据污染！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">24</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[60.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="23.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">InfluxDB 任务引擎与自动化降采样管道</span>
+            <a href="25.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="23.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="25.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员理解自动化降采样任务的调度机制与生产级避坑：</span>
+                    “向学员做深度技术与工程实操剖析：<br/>
+                    1. **为什么降采样不能由前端或微服务来做？**：如果让 Java 后端写定时任务扫数据库做降采样，不仅会增加网络传输开销，而且一旦服务挂掉就会造成数据断档。因此，必须由数据库内核的**常驻 Task 调度引擎**在后台自闭环运行。<br/>
+                    2. **剖析左侧技术演进与 Offset 机制（核心考点）**：<br/>
+                    - **1.x CQ 的痛点**：持续查询无法感知执行失败，且无法回溯补算历史数据；<br/>
+                    - **Offset 为什么要设？**：在真实 IoT 环境中，设备上报可能会因为弱网延迟 1~2 分钟。如果整点 12:00 准时计算 11:00~12:00 的数据，那些 12:01 才到的数据就会永远被漏算！设置 `offset: 5m` 让引擎在 12:05 才触发计算，彻底解决了迟到数据漂移丢失的难题。<br/>
+                    3. **剖析右侧 Task 生产脚本**：<br/>
+                    - 重点强调 `to(bucket: "longterm-bucket")` 的**跨 Bucket 写入原则**。如果错误地写回原 Bucket，会导致 Task 把刚算出来的 Rollup 聚合值当成原始数据再次聚合，发生无限死循环污染；<br/>
+                    - 原始高频 Bucket 配置 7 天 Retention，长期聚合 Bucket 配置 90 天 Retention，两套 Bucket 完美闭环。<br/>
+                    4. **引出下文 Slide 25**：既然降采样后的数据已经转移到了长期 Bucket，那原始 Bucket 里的海量高频旧数据是如何在物理磁盘上被高效、安全地清理掉的呢？下一页 Slide 25，我们将深入剖析 **Retention Policy 数据保留策略与 Drop-Shard 毫秒级物理剔除机制！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '25.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '23.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

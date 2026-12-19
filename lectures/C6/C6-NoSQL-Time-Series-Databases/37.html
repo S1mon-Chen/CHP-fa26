@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 37 - 时序数据库生产运维、内存调优与监控指标 (TSDB Production Operations, Buffer Tuning &amp; Monitoring)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        timeseries: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-timeseries-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 6 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-timeseries-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-timeseries-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-amber/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-timeseries-50 border border-timeseries-200 text-timeseries-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-screwdriver-wrench text-timeseries-600"></i>
+                <span>Part 05 · 生产运维调优、异构协同与全讲复盘</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                时序数据库生产运维、内存调优与监控指标
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                TSDB Production Operations: Memory Buffer Sizing, Compaction Concurrency, WAL Limits &amp; Prometheus SRE Redlines
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Core Production Parameter Tuning & Memory Sizing Model -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sliders text-accent-indigo"></i>
+                        生产级关键内核参数调优与内存拓扑配比
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[10px] font-bold">Engine Tuning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        时序数据库的高并发稳定性依赖于<strong>内存缓冲区（Cache）、并发压缩（Compaction）与查询熔断器</strong>的科学配比，避免 OOM 崩溃与 I/O 饥饿：
+                    </p>
+
+                    <!-- Core Production Parameters Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white my-1">
+                        <table class="w-full text-left text-[9px]">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-mono">
+                                    <th class="p-1.5 font-bold">核心调优参数</th>
+                                    <th class="p-1.5 font-bold text-indigo-800">推荐生产阈值</th>
+                                    <th class="p-1.5 font-bold text-slate-700">物理作用与避坑说明</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 font-mono text-[8.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans"><code>cache-max-memory-size</code></td>
+                                    <td class="p-1.5 text-emerald-700 font-bold">物理 RAM 的 25%~35%</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">写缓存上限。超限将触发强制阻塞与紧急 Flush，杜绝内存溢出。</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans"><code>max-concurrent-compactions</code></td>
+                                    <td class="p-1.5 text-amber-700 font-bold">CPU Cores / 2 (防抖)</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">后台压缩并发上限。设过大打满 NVMe I/O，设过小积压小文件。</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans"><code>wal-fsync-delay</code></td>
+                                    <td class="p-1.5 text-cyan-700 font-bold">10ms ~ 25ms (权衡)</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">WAL 组提交延迟。0ms 强同步损耗吞吐；微延迟换取 5x 写入并发。</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans"><code>query-max-memory-bytes</code></td>
+                                    <td class="p-1.5 text-rose-700 font-bold">物理 RAM 的 40%</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">查询熔断阈值。单条重型 SQL 超限立即拦截，防止拖垮整个集群。</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Mathematical Memory Sizing Formula -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 my-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-indigo"></div>
+                        <div class="text-indigo-400 font-bold mb-1 flex items-center justify-between">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> 时序单节点物理内存黄金分配模型：</span>
+                            <span class="text-[8px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">RAM Sizing</span>
+                        </div>
+                        <p class="leading-relaxed text-[8.5px]">
+                            $$\text{RAM}_{\text{Total}} = \underbrace{\text{RAM}_{\text{WriteCache}}}_{30\%} + \underbrace{\text{RAM}_{\text{QueryExec}}}_{35\%} + \underbrace{\text{RAM}_{\text{TSI/ArrowIndex}}}_{15\%} + \underbrace{\text{OS PageCache \& Kernel}}_{20\%}$$
+                            <span class="text-slate-400 block mt-0.5 text-[8px]">
+                                预留 20% 空间给 OS PageCache 是保证历史 Parquet / TSM 文件快速热点命中的生命线！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Operational Takeaway -->
+                    <div class="space-y-1 text-[10px] text-slate-600 mt-0.5">
+                        <div class="flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded-full bg-timeseries-100 text-timeseries-800 flex items-center justify-center font-bold text-[8.5px] shrink-0 mt-0.5">✓</span>
+                            <div><strong>参数调优法则</strong>：千万不要在单机节点分配超 64GB 纯 Java 堆内存，现代时序引擎应将更多内存让渡给 <strong>OS 物理页缓存与 Rust/C 非堆内存</strong>！</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Prometheus SRE Redlines & Emergency Runbook -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-heart-pulse text-accent-rose"></i>
+                        Prometheus SRE 核心监控红线与排障应急 Runbook
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-800 font-mono text-[10px] font-bold">SRE Redlines</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        运维团队应基于 Prometheus 建立<strong>时序黄金指标看板与分级熔断报警规则</strong>，及时阻断连锁雪崩：
+                    </p>
+
+                    <!-- SRE Redline Dashboard Matrix -->
+                    <div class="grid grid-cols-2 gap-2 my-1 font-mono text-[9px]">
+                        
+                        <!-- Metric 1: Write P99 Latency -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-1">
+                                <span class="font-bold text-slate-800 flex items-center gap-1">
+                                    <i class="fa-solid fa-stopwatch text-amber-500"></i>
+                                    写入 P99 延迟
+                                </span>
+                                <span class="text-[7.5px] bg-rose-50 text-rose-700 px-1 py-0.2 rounded font-bold">&gt; 100ms 告警</span>
+                            </div>
+                            <p class="text-[8px] text-slate-500 font-sans mt-1">
+                                <code>influxdb_write_req_duration_ns</code><br/>
+                                持续高企说明 NVMe 磁盘 IOPS 见顶或 WAL 同步发生物理阻塞。
+                            </p>
+                        </div>
+
+                        <!-- Metric 2: Shard Disk Growth -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-1">
+                                <span class="font-bold text-slate-800 flex items-center gap-1">
+                                    <i class="fa-solid fa-hard-drive text-cyan-600"></i>
+                                    分片磁盘容量
+                                </span>
+                                <span class="text-[7.5px] bg-amber-50 text-amber-700 px-1 py-0.2 rounded font-bold">&gt; 80% 扩容</span>
+                            </div>
+                            <p class="text-[8px] text-slate-500 font-sans mt-1">
+                                <code>influxdb_shard_disk_bytes</code><br/>
+                                评估 Retention Policy (RP) 与降采样 Task 是否正常按周期剔除历史分片。
+                            </p>
+                        </div>
+
+                        <!-- Metric 3: Write Points Dropped -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-1">
+                                <span class="font-bold text-slate-800 flex items-center gap-1">
+                                    <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                                    写入丢点计数
+                                </span>
+                                <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-bold">&gt; 0 紧急</span>
+                            </div>
+                            <p class="text-[8px] text-slate-500 font-sans mt-1">
+                                <code>influxdb_write_points_dropped_total</code><br/>
+                                客户端写缓冲区溢出或触发 HTTP 429 拒收，必须立即介入排查。
+                            </p>
+                        </div>
+
+                        <!-- Metric 4: Compaction Queue Depth -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-1">
+                                <span class="font-bold text-slate-800 flex items-center gap-1">
+                                    <i class="fa-solid fa-layer-group text-purple-600"></i>
+                                    压缩积压深度
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 py-0.2 rounded font-bold">&gt; 15 堆积</span>
+                            </div>
+                            <p class="text-[8px] text-slate-500 font-sans mt-1">
+                                <code>influxdb_compact_queue_depth</code><br/>
+                                小文件积压严重，需临时上调压缩并发或降低客户端写批次频率。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- SRE Emergency Runbook -->
+                    <div class="p-2 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 my-0.5 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-rose"></div>
+                        <div class="text-rose-400 font-bold mb-0.5 flex items-center justify-between">
+                            <span><i class="fa-solid fa-kit-medical mr-1"></i> 生产故障快速处置标准操作手册 (Emergency Runbook)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Runbook</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px]">
+                            <strong>1. 遭遇内存打满 (RAM &gt; 90%)</strong>: 立即触发 <code>influx inspect report-series-cardinality</code> 抓出高基数 Tag，并热切断异常客户端；<br/>
+                            <strong>2. 遭遇磁盘突发爆满</strong>: 显式调小历史 Bucket Retention（如 30d $\rightarrow$ 14d），触发 Drop-Shard 毫秒回收；<br/>
+                            <strong>3. 遭遇慢查询卡死</strong>: 执行 <code>SHOW QUERIES</code> 抓出长耗时 PID，执行 <code>KILL QUERY &lt;id&gt;</code> 瞬间恢复计算算力。
+                        </p>
+                    </div>
+
+                    <!-- Practical Takeaway -->
+                    <div class="mt-0.5 p-1.5 bg-gradient-to-r from-amber-50 via-rose-50 to-teal-50 border border-amber-200 rounded-xl text-[9.5px] text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-shield-check text-timeseries-600 text-base shrink-0"></i>
+                        <div>
+                            <strong>生产运维黄金口诀：</strong><br/>
+                            <strong>“缓存设三成，压并发减半；慢查设熔断，指标盯四项；基数常巡检，冷盘早分层”</strong>——筑牢企业时序底座的生命线！
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">37</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-timeseries-600 h-full w-[92.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="36.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">时序数据库生产运维与监控指标</span>
+            <a href="38.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-timeseries-50 hover:text-timeseries-600 hover:border-timeseries-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="36.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="38.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-timeseries-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-timeseries-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-timeseries-50 border border-timeseries-200">
+                    <span class="font-bold text-timeseries-900 block mb-1">🎯 引导学员掌握时序数据库生产级 SRE 运维保障与故障处置：</span>
+                    “向学员做深度生产运维与稳定性保障剖析：<br/>
+                    1. **进入 Part 05 运维与大局视角**：我们在 Part 01~04 学完了建模、算法、引擎、微服务与物联网实战。但在真实企业生产环境下，如果参数配置不当，集群依然会因为突发流量或慢查询被击垮。这一页 Slide 37，我们要站在 SRE 架构师的角度掌握运维生命线！<br/>
+                    2. **内存分配的黄金法则（左侧核心）**：<br/>
+                    - **写缓存（Cache）**：不要无脑设大。建议控制在物理 RAM 的 25%~35%，设太大一旦发生紧急 Flush 会造成严重的磁盘 I/O 拥塞；<br/>
+                    - **查询熔断（Query Max Memory）**：必须显式配置，防止业务人员误写了一条跨越数年的大查询直接打爆集群内存；<br/>
+                    - **留给 OS PageCache**：时序查询高度依赖操作系统的物理页缓存，必须保留 20% 以上的空闲内存给 PageCache。<br/>
+                    3. **Prometheus 监控四项红线（右侧核心）**：<br/>
+                    - **写入 P99 延迟**：持续超过 100ms 意味着磁盘 IOPS 见顶；<br/>
+                    - **写入丢点数（Dropped Points）**：大于 0 说明系统已触发背压丢包，属于 P0 级严重警报；<br/>
+                    - **压缩队列积压深度**：持续攀升说明后台 Compactor 算力不足，需要调大并发或控制写入频率。<br/>
+                    4. **引出下文 Slide 38**：在企业复杂业务架构中，时序数据库不会孤立存在，它如何与 MySQL、MongoDB、Neo4j 等异构数据库协同作战呢？下一页 Slide 38，我们将深入探讨 **多模持久化架构（Polyglot Persistence）：RDBMS + MongoDB + Neo4j + InfluxDB 异构协同！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '38.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '36.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
