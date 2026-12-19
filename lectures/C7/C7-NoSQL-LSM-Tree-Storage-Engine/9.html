@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 09 - RocksDB 宏观全景物理架构解剖 (RocksDB Macro Physical Architecture Anatomy)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-microchip text-rocks-600"></i>
+                <span>Part 02 · RocksDB 核心物理组件与读写全链路追踪</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                RocksDB 宏观全景物理架构解剖
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                RocksDB Macro Physical Architecture: Memory Plane (MemTable/Cache), Disk Plane (SST/WAL), Column Families &amp; Manifest Catalog
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: 3 Core Planes & Key Physical Components -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cubes text-rocks-600"></i>
+                        引擎核心组件：内存平面、磁盘平面与元数据控制面
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">3-Tier Anatomy</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        RocksDB 内部由<strong>内存缓冲面、持久化介质面与元数据控制面</strong>严密协同构成：
+                    </p>
+
+                    <!-- 3 Component Boxes -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Component 1: Memory Plane -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-memory text-emerald-600"></i>
+                                    1. 内存平面 (Memory Plane · 纳秒级响应)
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans">RAM Active</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                • <strong>Active MemTable</strong>：基于无锁跳表（Lock-Free SkipList）的并发读写缓冲区。<br/>
+                                • <strong>Immutable MemTable</strong>：写满后冻结为只读状态的内存跳表，排队等待后台 Flush 刷盘。<br/>
+                                • <strong>Block Cache</strong>：存放解压后的 SSTable Data Block，加速热点数据的随机点查。
+                            </p>
+                        </div>
+
+                        <!-- Component 2: Disk Plane -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-hard-drive text-indigo-600"></i>
+                                    2. 磁盘平面 (Persistent Media · 顺序分层)
+                                </span>
+                                <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans">NVMe / SSD</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                • <strong>WAL (Write-Ahead Log)</strong>：纯顺序追加写日志文件，保障断电不丢数据与崩溃恢复。<br/>
+                                • <strong>SSTable ($L_0 \dots L_n$)</strong>：按层级组织的只读不可变有序文件，内嵌索引与布隆过滤器。<br/>
+                                • <strong>Blob Files (vLog)</strong>：当开启键值分离（BlobDB）时，独立存放超大 Value 物理载荷。
+                            </p>
+                        </div>
+
+                        <!-- Component 3: Metadata Catalog Plane -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-book-bookmark text-amber-600"></i>
+                                    3. 元数据控制面 (Metadata Catalog &amp; Isolation)
+                                </span>
+                                <span class="text-[7.5px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-sans">VersionSet</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                • <strong>MANIFEST Log</strong>：记录每一次 Flush 与 Compaction 产生的 SSTable 文件增删版本状态机。<br/>
+                                • <strong>Column Family (列族)</strong>：多租户逻辑命名空间，<strong>共享同一 WAL，独立 MemTable/SSTable</strong>。
+                            </p>
+                        </div>
+
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>架构精髓</strong>：前台写内存跳表+顺序写 WAL，后台异步落盘分层压实，实现极限解耦！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: End-to-End Visual Architecture Topology & Component Interaction -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-accent-indigo"></i>
+                        RocksDB 端到端全景物理交互拓扑
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Physical Topology</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        一条写入/读取指令在 RocksDB 内部各物理组件间的<strong>流转拓扑关系图</strong>：
+                    </p>
+
+                    <!-- High Level Visual Architecture Diagram Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 space-y-2">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-network-wired mr-1"></i> RocksDB 全链路静态物理数据流向图：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Write/Read Pipeline</span>
+                        </div>
+
+                        <!-- Top Ingestion: Client Write -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                            <span class="text-cyan-300 font-bold"><i class="fa-solid fa-terminal mr-1"></i> Client Writes (Put / WriteBatch)</span>
+                            <span class="text-slate-400 text-[7.5px]">同时分发写入 WAL 与 MemTable</span>
+                        </div>
+
+                        <!-- Dual Memory Flow Grid -->
+                        <div class="grid grid-cols-2 gap-2">
+                            <!-- Left: Persistent WAL -->
+                            <div class="p-1.5 rounded-lg bg-indigo-950/50 border border-indigo-700 text-indigo-200">
+                                <span class="font-bold text-indigo-300 block text-[9px]"><i class="fa-solid fa-file-lines mr-1"></i> Write-Ahead Log (WAL)</span>
+                                <span class="text-[7.5px] text-slate-400 mt-0.5 block">顺序刷盘 · 崩溃恢复保障 (Disk)</span>
+                            </div>
+
+                            <!-- Right: MemTable to Immutable -->
+                            <div class="p-1.5 rounded-lg bg-emerald-950/50 border border-emerald-700 text-emerald-200">
+                                <span class="font-bold text-emerald-300 block text-[9px]"><i class="fa-solid fa-layer-group mr-1"></i> Active MemTable (RAM)</span>
+                                <span class="text-[7.5px] text-emerald-400 mt-0.5 block">满 $\to$ 冻结为 Immutable MemTable</span>
+                            </div>
+                        </div>
+
+                        <!-- Transition Arrow -->
+                        <div class="text-center text-[7.5px] text-amber-300 -my-1">
+                            <i class="fa-solid fa-arrow-down mr-1"></i> Background Thread: <strong>Flush (Immutable $\to$ L0 SSTable)</strong>
+                        </div>
+
+                        <!-- SSTable Hierarchy -->
+                        <div class="p-2 rounded-lg bg-slate-800/90 border border-slate-700 space-y-1">
+                            <div class="flex items-center justify-between text-[8px] text-slate-300 font-bold">
+                                <span><i class="fa-solid fa-boxes-stacked text-rocks-500 mr-1"></i> 持久化分层 SSTables ($L_0 \dots L_n$)</span>
+                                <span class="text-[7px] text-slate-400">Compaction 多路归并下沉</span>
+                            </div>
+                            <div class="grid grid-cols-3 gap-1 text-center text-[7.5px]">
+                                <div class="p-1 rounded bg-slate-900 border border-rocks-700/60 text-rocks-300">
+                                    <strong>Level 0</strong> (Key 可重叠)
+                                </div>
+                                <div class="p-1 rounded bg-slate-900 border border-slate-600 text-slate-300">
+                                    <strong>Level 1</strong> (有序无重叠)
+                                </div>
+                                <div class="p-1 rounded bg-slate-900 border border-slate-600 text-slate-300">
+                                    <strong>Level $N$</strong> (大容量冷数据)
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Manifest & VersionSet footer tag -->
+                        <div class="p-1 rounded bg-slate-950 border border-slate-800 text-[7.5px] text-slate-400 flex items-center justify-between">
+                            <span><i class="fa-solid fa-book text-amber-500 mr-1"></i> <strong>MANIFEST Log</strong>: 记录版本清单变更</span>
+                            <span><i class="fa-solid fa-bolt text-cyan-400 mr-1"></i> <strong>Block Cache</strong>: 缓存热点 Data Block</span>
+                        </div>
+                    </div>
+
+                    <!-- Transition to Detailed Deep Dive -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-route text-rocks-600 mr-1"></i> 接下来 7 页微观解剖路线 (S10 - S16)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            在建立了宏观物理拓扑后，我们将逐一攻克各个物理组件的内部设计：从 <strong>WAL 组提交（S10）</strong>、<strong>MemTable 跳表无锁并发（S11）</strong>、<strong>Flush 流水线（S12）</strong>、<strong>SSTable Block 格式与前缀压缩（S13）</strong>、<strong>Ribbon 过滤加速（S14）</strong>，到最终的<strong>写路径（S15）与读路径（S16）全景追踪！</strong>
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">09</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[22.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="8.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">RocksDB 宏观全景物理架构解剖</span>
+            <a href="10.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="8.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="10.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员建立 RocksDB 宏观物理架构的完整心智模型：</span>
+                    “向学员做深度宏观架构与数据流剖析：<br/>
+                    1. **进入 Part 02 开篇**：在前 8 页中，我们完成了理论与演进史的铺垫。从这一页 Slide 09 开始，我们将真正推开 RocksDB 的‘引擎盖’，看看它的内部物理零件是如何咬合运转的！<br/>
+                    2. **三大物理平面的分工（左侧）**：<br/>
+                    - **内存平面**：负责纳秒级接收写入（Active MemTable）与热点缓存（Block Cache）；<br/>
+                    - **磁盘平面**：负责可靠持久化。WAL 是追加写日志，SSTables 是分层归并后的紧凑只读文件；<br/>
+                    - **控制平面**：MANIFEST 文件像航班黑匣子一样，精准记录每一次 SSTable 文件的创建与删除。<br/>
+                    3. **物理数据流向（右侧拓扑核心）**：<br/>
+                    - **写请求**：进入后兵分两路——一路顺序追加到磁盘 WAL（保不丢），一路插入内存 Active MemTable（保极速）；<br/>
+                    - **Flush 刷盘**：MemTable 写满后变为只读的 Immutable MemTable，由后台工作线程写入 Level 0 SSTable，并向 MANIFEST 登记新文件；<br/>
+                    - **Compaction 下沉**：后台异步将 L0 及后续层级的 SSTable 多路归并，逐层压实到更底层。<br/>
+                    4. **引出下文 Slide 10**：建立全貌之后，下一页 Slide 10 我们将直击持久化防线第一站——**预写日志（WAL）与组提交（Group Commit）崩溃恢复机制！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '10.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '8.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

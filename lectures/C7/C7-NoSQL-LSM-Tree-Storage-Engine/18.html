@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 18 - 分层压缩策略 (Leveled Compaction) 深度拆解 (Leveled Compaction Strategy Deep Dive)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-layer-group text-rocks-600"></i>
+                <span>Part 03 · 压实机制 (Compaction) 策略与写停顿治理</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分层压缩策略 (Leveled Compaction) 深度拆解
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Leveled Compaction Mechanics: $10\times$ Geometric Capacity Tiering, L0 Overlap vs. $L_{1..N}$ Key Disjointness, Compaction Score &amp; Dynamic Level Sizing
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Geometric Capacity Pyramid & Disjoint Key Ranges -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sitemap text-rocks-600"></i>
+                        10 倍阶梯容量金字塔与单层区间互斥拓扑
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">10x Hierarchy</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Leveled Compaction 将磁盘 SSTable 划分为多层（通常为 $L_0 \dots L_6$），容量按 <strong>10 倍乘法系数（Multiplier $T=10$）</strong> 几何膨胀：
+                    </p>
+
+                    <!-- Multi-Tier Pyramid Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">层级 (Level)</th>
+                                    <th class="p-1 font-bold text-indigo-700">典型目标容量 (Target)</th>
+                                    <th class="p-1 font-bold text-rocks-700">Key 区间重叠性 (Overlap)</th>
+                                    <th class="p-1 font-bold text-emerald-700">点查定位方式</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr class="bg-amber-50/50">
+                                    <td class="p-1 font-bold text-amber-900">Level 0 (L0)</td>
+                                    <td class="p-1 text-amber-800 font-bold">~ 256 MB (4~8 文件)</td>
+                                    <td class="p-1 text-rose-600 font-bold"><strong>重叠 (Overlapping)</strong></td>
+                                    <td class="p-1 text-slate-600 font-sans">倒序扫描所有 L0 文件</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">Level 1 (L1)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">256 MB (基准基线)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">绝对互斥 (Disjoint)</td>
+                                    <td class="p-1 text-slate-600 font-sans">单次二分定位单文件</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">Level 2 (L2)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">$10 \times \text{L1} = 2.56\text{ GB}$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">绝对互斥 (Disjoint)</td>
+                                    <td class="p-1 text-slate-600 font-sans">单次二分定位单文件</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">Level 3 (L3)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">$10 \times \text{L2} = 25.6\text{ GB}$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">绝对互斥 (Disjoint)</td>
+                                    <td class="p-1 text-slate-600 font-sans">单次二分定位单文件</td>
+                                </tr>
+                                <tr class="bg-slate-100/70">
+                                    <td class="p-1 font-bold text-slate-900">Level 6 (Bottommost)</td>
+                                    <td class="p-1 text-purple-700 font-bold">$10^5 \times \text{L1} = 25.6\text{ TB}$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">绝对互斥 (占90%空间)</td>
+                                    <td class="p-1 text-emerald-700 font-sans font-bold">可彻底丢弃墓碑</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- L0 Overlap vs L1 Disjoint Comparison Card -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-code-compare mr-1"></i> L0 重叠 vs $L_1 \dots L_n$ 互斥物理本质：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Core Invariant</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-amber-950/60 border border-amber-700 text-amber-200">
+                                <strong>• L0 为什么允许重叠？</strong> MemTable 刷盘（Flush）只保证内存内部单个文件有序，不同时间刷下的多个 L0 SSTable 的 Key 区间不可避免地存在重叠。
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200">
+                                <strong>• $L_1 \dots L_n$ 为什么必须绝对互斥？</strong> 通过 Compaction 多路归并，把重叠 Key 彻底重构为彼此互斥的 SSTable，单层内<strong>任意两文件 $[S_a, E_a]$ 与 $[S_b, E_b]$ 绝无交集</strong>！
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>容量分配定律</strong>：最底层（Bottommost）集中了数据库 <strong>90% 的物理数据</strong>，上层各级合计仅占 10%！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Compaction Score Algorithm & Dynamic Level Sizing Innovation -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-calculator text-accent-indigo"></i>
+                        压缩得分 (Score) 计算与动态层级基准调优
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Compaction Score</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        后台压缩调度器每周期巡检各层，计算<strong>压实紧迫度得分（Compaction Score）</strong>，挑选得分最高的层级触发归并：
+                    </p>
+
+                    <!-- Compaction Score Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-square-root-variable mr-1"></i> 双重层级得分计算准则 (Score Threshold $> 1.0$)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Picking Heuristic</span>
+                        </div>
+
+                        <!-- 2 Formulas -->
+                        <div class="space-y-1 text-[8px]">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span class="text-amber-300 font-bold">Level 0 得分 (按文件数):</span>
+                                <span>$$\text{Score}_{L0} = \frac{N_{\text{L0\_Files}}}{\text{level0\_file\_num\_compaction\_trigger}}$$</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span class="text-indigo-300 font-bold">Level $i \ge 1$ 得分 (按总字节数):</span>
+                                <span>$$\text{Score}_{Li} = \frac{\text{TotalBytes}(L_i)}{\text{MaxBytesForLevel}(L_i)}$$</span>
+                            </div>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>触发动作</strong>：挑选得分 $\text{Score} > 1.0$ 的最高层级作为输入层 $L_i$。在 $L_i$ 挑选候选文件 $\to$ 计算在 $L_{i+1}$ 的重叠交集文件 $\to$ 提交后台工作线程池！
+                        </p>
+                    </div>
+
+                    <!-- Dynamic Level Base Size Optimization Box -->
+                    <div class="p-2 rounded-xl bg-white border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-emerald-700 flex items-center gap-1">
+                                <i class="fa-solid fa-wand-magic-sparkles text-emerald-600"></i> 现代 RocksDB 演进：动态基准层大小 (Dynamic Level Sizing)
+                            </span>
+                            <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">降 30% 写放大</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>传统静态分层痛点</strong>：当总数据量较小（如 5GB）时，$L_1\sim L_4$ 频繁产生小容量空洞，导致数据无意义地层层搬移。<br/>
+                            • <strong>动态分层机制 (`level_compaction_dynamic_level_bytes=true`)</strong>：从<strong>最底层（如 L6）的实际容量自底向上倒推</strong>上一层容量目标（$L_5 = L_6 / 10, L_4 = L_5 / 10$），高层不足阈值直接跳过，显著降低小数据量下的写放大！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 19 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 多策略对比 (To Slide 19)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            Leveled Compaction 是 RocksDB 最通用的压缩策略，但它并非放之四海而皆准。在极端写入或纯时序场景下，<strong>Size-Tiered、Universal 与 FIFO 压缩策略各有什么独特的优势与空间开销？</strong> 让我们进入下一页 Slide 19！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">18</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[45.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="17.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分层压缩策略 (Leveled Compaction) 深度拆解</span>
+            <a href="19.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="17.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="19.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员吃透 Leveled Compaction 的容量几何阶梯与得分调度算法：</span>
+                    “向学员做深度算法与工业实践剖析：<br/>
+                    1. **为什么叫 Leveled Compaction？（左侧核心）**：<br/>
+                    - 数据按层级（Level）划分，每一层的目标容量是上一层的 10 倍（如 L1=256MB, L2=2.56GB, L3=25.6GB...）；<br/>
+                    - 强调一个关键不变式：**除了 L0 以外，L1 到 Lmax 每层内部的所有 SSTable 严格按 Key 范围绝对互斥！** 这保证了点查时单层最多只需二分定位 1 个文件，有效控制读放大。<br/>
+                    2. **压缩得分（Compaction Score）调度机制（右侧核心）**：<br/>
+                    - **L0 的特殊性**：因为 L0 允许文件重叠，为了防止 L0 文件过多拖慢点查，L0 的得分是按**文件数量**算（如超过 4 个文件触发）；<br/>
+                    - **L1~Ln**：按**该层总字节数是否超过目标容量**算。后台调度线程池会挑出 Score 最高且大于 1.0 的层级执行归并下沉。<br/>
+                    3. **Dynamic Level Sizing 动态基准优化（现代前沿考点）**：<br/>
+                    - 早期 RocksDB 静态分配容量，如果数据量不大，数据需要从 L1 傻傻地逐层归并到 L6，浪费巨量写带宽；<br/>
+                    - 开启 `level_compaction_dynamic_level_bytes=true` 后，RocksDB 从最底层实际数据量倒推上一层容量，自动消除中间空洞层，**直接减少 30% 以上的无用写放大**！<br/>
+                    4. **引出下文 Slide 19**：Leveled 压缩虽然读性能好、空间利用率高，但写放大通常在 10~30 之间。如果遇到超高并发写入场景，RocksDB 还提供了哪些替代方案？下一页 Slide 19，我们将对比 **Size-Tiered、Universal 与 FIFO 压缩策略！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '19.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '17.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

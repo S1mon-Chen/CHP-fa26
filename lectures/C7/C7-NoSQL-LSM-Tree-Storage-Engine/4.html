@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 04 - 传统关系库 B+Tree 引擎的原地更新缺陷与写入瓶颈 (B+Tree In-Place Update Flaws &amp; Write Bottlenecks)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-rose/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-diagram-project text-rocks-600"></i>
+                <span>Part 01 · 存储引擎物理基石与 LSM 理论溯源</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                传统关系库 B+Tree 原地更新缺陷与高并发写入瓶颈
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                B+Tree In-Place Update Pitfalls: 16KB Page Granularity, Doublewrite Buffer, Cascading Page Splits &amp; I/O Collapse
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-folder-tree text-accent-rose"></i>
+                        B+Tree 原地修改物理机制与写放大三重诱因
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-mono text-[10px] font-bold">In-Place Update Flaws</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        传统关系型数据库（如 MySQL InnoDB）采用 <strong>B+Tree 聚簇索引与原地覆盖写（In-Place Update）</strong>，在高并发修改场景下面临严苛的物理开销：
+                    </p>
+
+                    <!-- 3 Core Physical Flaws -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Flaw 1: Fixed Page Size -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-cubes text-rose-600"></i>
+                                    1. 粗粒度整页刷盘 (16KB Page Granularity)
+                                </span>
+                                <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-sans">写放大核心源头</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                即使应用层仅修改了 <strong>50 字节</strong> 的用户余额或状态，InnoDB 脏页刷盘时也必须将整整 <strong>16KB（16,384 字节）</strong> 的完整物理页写回磁盘，基础写放大高达 <strong>$320\times$</strong>！
+                            </p>
+                        </div>
+
+                        <!-- Flaw 2: Doublewrite Buffer -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-shield-halved text-amber-600"></i>
+                                    2. 双写缓冲二次开销 (Doublewrite Buffer &amp; Redo Log)
+                                </span>
+                                <span class="text-[7.5px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-sans">防断页惩罚</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                为防止操作系统在写入 16KB 页过程中断电引发“部分写断裂（Partial Page Write）”，InnoDB 强制要求将脏页先顺序写入 Doublewrite Buffer，再随机刷入表空间，造成<strong>同一份数据在物理介质上重写两次</strong>。
+                            </p>
+                        </div>
+
+                        <!-- Flaw 3: Page Split -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-code-fork text-purple-600"></i>
+                                    3. 级联页分裂与锁争用 (Cascading Page Splits &amp; Latch)
+                                </span>
+                                <span class="text-[7.5px] bg-purple-100 text-purple-800 px-1 py-0.2 rounded font-sans">并发阻塞</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                随机主键或二级索引插入导致页满时，触发页分裂（分配新页并移动 50% 数据），向上递归修改父节点指针并对整棵树施加写锁（SX/X Latch），导致多线程高并发写瞬间阻塞。
+                            </p>
+                        </div>
+
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-exclamation text-rose-600 text-xs shrink-0"></i>
+                        <span><strong>B+Tree 物理宿命</strong>：为了维护全局精准点查与叶子双向链表，付出了极其沉重的<strong>随机写与空间锁争用代价</strong>！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line-down text-accent-indigo"></i>
+                        写放大定量数学模型与 Buffer Pool 溢出断崖
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Write Amplification</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        随着数据体量超越内存缓冲池（Buffer Pool）上限，B+Tree 引擎的吞吐呈现<strong>断崖式性能雪崩</strong>：
+                    </p>
+
+                    <!-- Math Formula Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-rose-500"></div>
+                        <div class="text-rose-400 font-bold mb-0.5 flex items-center justify-between">
+                            <span><i class="fa-solid fa-calculator mr-1"></i> B+Tree 原地更新写放大推导方程：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">WA Equation</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px]">
+                            $$\text{WA}_{\text{B+Tree}} = \frac{\text{Bytes}_{\text{RedoLog}} + \text{Bytes}_{\text{Doublewrite}} + \text{PageSize} \times N_{\text{DirtyPages}}}{\text{Bytes}_{\text{UserUpdate}}} \approx \frac{100\text{B} + 16\text{KB} + 16\text{KB}}{50\text{B}} \approx \mathbf{642\times}$$
+                            <span class="text-slate-400 block mt-0.5 text-[7.5px]">
+                                用户仅仅提交 50 字节的更新，底层物理介质实际承受了超过 32KB 的写入压力，放大超过 600 倍！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Performance Cliff Visual -->
+                    <div class="p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm font-mono text-[8.5px] space-y-1.5">
+                        <div class="flex items-center justify-between text-slate-800 font-bold border-b border-slate-100 pb-1">
+                            <span><i class="fa-solid fa-arrow-trend-down text-rose-600 mr-1"></i> B+Tree 写入吞吐随数据规模演进曲线 (The Cliff)</span>
+                            <span class="text-[7.5px] bg-rose-50 text-rose-700 px-1 py-0.2 rounded font-sans">吞吐雪崩</span>
+                        </div>
+
+                        <!-- 2-Phase Comparison Bar -->
+                        <div class="space-y-1 pt-0.5 font-sans">
+                            <div class="p-1.5 rounded-lg bg-emerald-50 border border-emerald-200 flex justify-between items-center text-[8px]">
+                                <div>
+                                    <strong class="text-emerald-900 block font-mono">阶段 A · 数据量 &le; Buffer Pool (内存蜜月期)</strong>
+                                    <span class="text-emerald-700">随机修改全命中 RAM，仅需顺序写 Redo Log，吞吐保持在 <strong>30K~50K QPS</strong></span>
+                                </div>
+                                <span class="px-1 py-0.5 rounded bg-emerald-600 text-white font-mono font-bold text-[7.5px]">内存支撑</span>
+                            </div>
+
+                            <div class="p-1.5 rounded-lg bg-rose-50 border border-rose-200 flex justify-between items-center text-[8px]">
+                                <div>
+                                    <strong class="text-rose-900 block font-mono">阶段 B · 数据量 &gt; Buffer Pool (物理断崖期)</strong>
+                                    <span class="text-rose-700">脏页换出引发大量磁盘随机读入修改再随机刷盘，吞吐骤降至 <strong>&lt; 1,500 QPS (暴跌95%+)</strong></span>
+                                </div>
+                                <span class="px-1 py-0.5 rounded bg-rose-600 text-white font-mono font-bold text-[7.5px]">I/O 拥塞</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Strategic Transition Callout -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 架构破局引言 (To Slide 05)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            既然 B+Tree 在海量高并发写入下必然撞上“原地修改”与“整页刷盘”的物理天花板，<strong>如何设计一种完全抛弃原地修改、将全部随机写转换为纯内存追加排序的新型引擎？</strong> 这就是下一页将要学习的 <strong>LSM-Tree 日志结构合并树</strong>！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">04</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[10.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="3.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">传统关系库 B+Tree 引擎原地更新缺陷与写入瓶颈</span>
+            <a href="5.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="3.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="5.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解 B+Tree 在高并发写入场景下失效的物理根源：</span>
+                    “向学员做深度对比与物理剖析：<br/>
+                    1. **承接 Slide 03**：在上一页中，我们确立了硬件铁律——随机修改极慢，顺序追加极快。那为什么我们用了几十年的 MySQL InnoDB（B+Tree）在面对互联网高并发写入时会成为系统瓶颈？<br/>
+                    2. **剖析左侧三大物理诱因**：<br/>
+                    - **16KB 粗粒度整页**：B+Tree 是按页管理的。你哪怕只改 1 个 byte，也要把整整 16KB 的页从磁盘读进 Buffer Pool，修改后再整页刷回磁盘，写放大高达几百倍；<br/>
+                    - **Doublewrite Buffer**：为了防止 16KB 页写到一半断电造成页损坏，InnoDB 必须写两次（先写 doublewrite buffer，再写实际表空间）；<br/>
+                    - **页分裂（Page Split）**：随机插入导致节点溢出，分裂时需要加排他锁，所有并发读写线程全线卡死等待。<br/>
+                    3. **剖析右侧性能断崖（The Cliff）**：<br/>
+                    - 当数据量小于 Buffer Pool 时，所有修改在内存完成，QPS 很漂亮；<br/>
+                    - 一旦数据规模膨胀到几个 TB，内存装不下，系统陷入‘读入冷页 $\to$ 内存修改 $\to$ 随机刷盘’的恶性循环，吞吐从 50,000 QPS 直接断崖暴跌到 1,000 左右！<br/>
+                    4. **引出下文 Slide 05**：这就逼迫数据库科学家们思考：我们能不能设计一种存储结构，**完全放弃原地覆盖修改，把所有写入全部变成内存追加和异步顺序归并？** 这就是下一页 Slide 05 带来的 **LSM-Tree 核心哲学！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '5.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '3.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 10 - 预写日志 (WAL) 与崩溃恢复机制 (Write-Ahead Log &amp; Crash Recovery Mechanics)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-file-shield text-rocks-600"></i>
+                <span>Part 02 · RocksDB 核心物理组件与读写全链路追踪</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                预写日志 (WAL) 物理机制与崩溃恢复
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Write-Ahead Log (WAL): Record Chunk Format, Group Commit (WriteThread Leader/Follower) &amp; Crash Recovery Replay
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: WAL Physical Record Format & Group Commit Engine -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-file-lines text-rocks-600"></i>
+                        WAL 物理记录帧格式与组提交 (Group Commit) 机制
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Physical Framing</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        WAL 以 <strong>32KB Block</strong> 为物理单位顺序追加写入，Record 跨 Block 时由 <strong>Chunk Header</strong> 拆分切片：
+                    </p>
+
+                    <!-- WAL Physical Record Frame Visual Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> WAL 7-Byte 物理帧头与 4 种 Chunk 分片类型：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">32KB Block Alignment</span>
+                        </div>
+
+                        <!-- 7 Byte Header Layout Grid -->
+                        <div class="grid grid-cols-3 gap-1 text-center">
+                            <div class="p-1 rounded bg-indigo-950/60 border border-indigo-700 text-indigo-300">
+                                <strong>CRC32 (4 Bytes)</strong>
+                                <span class="text-[7px] text-slate-400 block mt-0.5">Payload 数据校验</span>
+                            </div>
+                            <div class="p-1 rounded bg-cyan-950/60 border border-cyan-700 text-cyan-300">
+                                <strong>Length (2 Bytes)</strong>
+                                <span class="text-[7px] text-slate-400 block mt-0.5">当前分片载荷长度</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-300">
+                                <strong>Type (1 Byte)</strong>
+                                <span class="text-[7px] text-slate-400 block mt-0.5">分片边界状态码</span>
+                            </div>
+                        </div>
+
+                        <!-- 4 Chunk Types Table -->
+                        <div class="p-1.5 rounded bg-slate-800/80 border border-slate-700 space-y-0.5 text-[8px]">
+                            <div class="flex justify-between text-slate-300"><span class="text-emerald-400 font-bold">1. FULL (0x01)</span>: 记录完整容纳在当前 32KB Block 内</div>
+                            <div class="flex justify-between text-slate-300"><span class="text-cyan-400 font-bold">2. FIRST (0x02)</span>: 跨 Block 超长记录的起始分片</div>
+                            <div class="flex justify-between text-slate-300"><span class="text-amber-400 font-bold">3. MIDDLE (0x03)</span>: 占据整个 Block 的中间连续分片</div>
+                            <div class="flex justify-between text-slate-300"><span class="text-purple-400 font-bold">4. LAST (0x04)</span>: 跨 Block 超长记录的末尾收尾分片</div>
+                        </div>
+                    </div>
+
+                    <!-- Group Commit / WriteThread Pipeline Visual -->
+                    <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                            <span class="flex items-center gap-1">
+                                <i class="fa-solid fa-users text-rocks-600"></i>
+                                WriteThread 领导者-跟随者 (Leader-Follower) 组提交：
+                            </span>
+                            <span class="text-[7.5px] bg-rocks-100 text-rocks-800 px-1 py-0.2 rounded font-sans">并发瓶颈破除</span>
+                        </div>
+                        <p class="text-[8px] text-slate-600 font-sans leading-relaxed">
+                            当上千个并发线程同时调用 `Put()` 时，首个获取锁的线程成为 <strong>Leader</strong>，将队列中所有 Follower 的 `WriteBatch` 聚合打包成一个批次。<strong>Leader 仅调用 1 次系统调用写入 WAL 并触发 1 次 `fsync()`</strong>，然后批量更新 MemTable 并唤醒所有 Followers，将磁盘 IOPS 吞吐提升数十倍！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：固定 32KB 对齐与组提交，将离散线程小写彻底转化为连续大块 I/O！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Flush Sync Strategies & Crash Recovery Replay Pipeline -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-rotate-left text-accent-indigo"></i>
+                        刷盘策略权衡与崩溃恢复重放 (Recovery Replay)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Recovery Pipeline</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        RocksDB 提供了<strong>强持久性（fsync）与极限吞吐</strong>之间的灵活配置策略：
+                    </p>
+
+                    <!-- Flush Strategy Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">WriteOptions 配置</th>
+                                    <th class="p-1 font-bold text-emerald-700">持久性保证</th>
+                                    <th class="p-1 font-bold text-rocks-700">写入延迟与吞吐</th>
+                                    <th class="p-1 font-bold text-slate-700">适用业务场景</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>sync = false</code> (默认)</td>
+                                    <td class="p-1 text-amber-700">写入 OS PageCache (断电丢数秒)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">微秒级延迟 / 50万+ QPS</td>
+                                    <td class="p-1 text-slate-600 font-sans">缓存、日志、时序、高频遥测</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>sync = true</code></td>
+                                    <td class="p-1 text-emerald-700 font-bold">强制 <code>fsync()</code> 物理落盘 (零丢失)</td>
+                                    <td class="p-1 text-rose-600 font-bold">受限于磁盘 IOPS (几万 QPS)</td>
+                                    <td class="p-1 text-slate-600 font-sans">金融主账、Raft Log 强一致状态机</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>disableWAL = true</code></td>
+                                    <td class="p-1 text-rose-600">无 WAL (进程崩溃直接丢失)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">纯内存极限写入 (100万+ QPS)</td>
+                                    <td class="p-1 text-slate-600 font-sans">批量离线数据一次性导数</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Crash Recovery Sequence Diagram Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-heart-pulse mr-1"></i> RocksDB 实例崩溃重启与 WAL 重放时序：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Crash Recovery Flow</span>
+                        </div>
+
+                        <div class="space-y-1 text-[8px]">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong>Step 1</strong>: 读取 <code>CURRENT</code> 文件定位最新 <code>MANIFEST</code></span>
+                                <span class="text-amber-400">获取最后一致的 VersionSet</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong>Step 2</strong>: 从 MANIFEST 提取未完成 Flush 的 WAL 日志编号</span>
+                                <span class="text-cyan-400">确定重放起始位点</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong>Step 3</strong>: 顺序读取 WAL，逐条重放记录插入新 MemTable</span>
+                                <span class="text-emerald-400">CRC 校验 + 幂等去重</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-700 flex items-center justify-between text-emerald-200">
+                                <span><strong>Step 4</strong>: 触发全量 Flush 将重建的 MemTable 转为 L0 SSTable</span>
+                                <span class="text-emerald-400 font-bold">恢复对外读写服务！</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Transition to MemTable & SkipList -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 下一步微观深挖 (To Slide 11)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            WAL 保证了数据的持久化安全底线。但在内存中，<strong>MemTable 究竟采用了怎样的数据结构既能支持每秒数十万的高并发无锁读写，又能保持严格的 Key 有序性？</strong> 让我们进入下一页 Slide 11：<strong>MemTable 与跳表（SkipList）并发机制！</strong>
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">10</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[25.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="9.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">预写日志 (WAL) 与崩溃恢复机制</span>
+            <a href="11.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="9.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="11.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员吃透 WAL 物理帧格式、组提交机制与崩溃恢复精髓：</span>
+                    “向学员做深度技术与物理实操剖析：<br/>
+                    1. **WAL 的定位与意义**：在 LSM-Tree 中，写操作首先进入易失性内存 MemTable。为了保证‘系统断电绝不丢数据’，必须在写内存前先把操作顺序记录到预写日志（WAL）中。<br/>
+                    2. **剖析左侧物理帧与分片类型**：<br/>
+                    - **7 字节帧头**：包含 4 字节 CRC32（校验物理坏块）、2 字节 Length 和 1 字节 Type；<br/>
+                    - **32KB Block 对齐**：如果一条超大记录跨越了 Block 边界，会自动拆解为 `FIRST` $\to$ `MIDDLE` $\to$ `LAST` 分片存储，保证底层 I/O 对齐效率。<br/>
+                    3. **组提交（Group Commit）的杀手级性能设计**：<br/>
+                    - 如果 1000 个线程并发写，每个线程都单独调用 `fsync()`，磁盘 IOPS 会瞬间打满崩溃；<br/>
+                    - RocksDB 的 `WriteThread` 会在排队时将线程分为 Leader 与 Follower。Leader 一次性把批次内几十个甚至上百个写请求合并，只做 1 次磁盘写和 1 次 fsync，极大拉高并发吞吐！<br/>
+                    4. **崩溃恢复流程（右侧时序）**：<br/>
+                    - 进程意外挂掉重启时，从 `MANIFEST` 确定最近一次未刷盘的 WAL 编号，按全局递增的 Sequence Number 依次重放插入 MemTable，重放完毕后立即 Flush 为不可变 SSTable，恢复对外提供服务。<br/>
+                    5. **引出下文 Slide 11**：既然写入安全有了 WAL 保障，那么在内存中，**MemTable 是如何利用无锁跳表（Lock-Free SkipList）实现高并发读写与有序维护的？** 下一页 Slide 11 见分晓！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '11.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '9.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

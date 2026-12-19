@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 37 - 运维可观测性与诊断：RocksDB Statistics 与 Prometheus 核心监控指标 (SRE Observability)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-chart-line text-rocks-600"></i>
+                <span>Part 05 · Spring Boot 生产级实战、参数调优与监控</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                运维可观测性与诊断：RocksDB Statistics 与 Prometheus 核心监控指标
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                SRE Observability: RocksDB Stats C++ Exporter, Prometheus Metrics (Compaction Queue, BlockCache HitRatio, WriteStalls) &amp; Grafana Alerting (To Slide 38)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: RocksDB Statistics Exporter & Java Integration -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-gauge-high text-rocks-600"></i>
+                        启用 RocksDB 内置 <code>Statistics</code> 并导出至 Prometheus
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Metrics Export</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在生产环境中，必须显式开启底层 C++ 统计计数器并通过 Micrometer 暴露给 Prometheus：
+                    </p>
+
+                    <!-- Java Stats Code Snippet Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[7.5px] text-slate-300 space-y-1">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-code mr-1"></i> RocksMetricsConfig.java 统计与指标暴露：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            <span class="text-indigo-400 font-bold">@Bean</span><br/>
+                            <span class="text-indigo-400 font-bold">public</span> DBOptions <span class="text-cyan-300">dbOptionsWithStats</span>() {<br/>
+                            &nbsp;&nbsp;Statistics stats = <span class="text-indigo-400 font-bold">new</span> Statistics();<br/>
+                            &nbsp;&nbsp;stats.setStatsLevel(StatsLevel.All); <span class="text-slate-550">// 收集全部指标</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">return new</span> DBOptions()<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;.setStatistics(stats)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;.setCreateIfMissing(<span class="text-indigo-400 font-bold">true</span>);<br/>
+                            }<br/>
+                            <span class="text-slate-500">// 通过 Prometheus /actuator/prometheus 实时采集</span>
+                        </p>
+                    </div>
+
+                    <!-- Key SRE Metrics Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">Prometheus 核心监控指标</th>
+                                    <th class="p-1 font-bold text-indigo-700">健康警戒红线</th>
+                                    <th class="p-1 font-bold text-slate-700">物理故障诊断语义</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>rocksdb_block_cache_hit_ratio</code></td>
+                                    <td class="p-1 text-emerald-700 font-bold">&gt; 90%</td>
+                                    <td class="p-1 text-slate-600 font-sans">缓存命中率过低说明 BlockCache 配额不足</td>
+                                </tr>
+                                <tr class="bg-rocks-50/50">
+                                    <td class="p-1 font-bold text-slate-800"><code>rocksdb_compaction_pending_bytes</code></td>
+                                    <td class="p-1 text-rose-600 font-bold">&lt; 50 GB</td>
+                                    <td class="p-1 text-slate-600 font-sans">待压实字节持续暴涨将触发写停顿（Write Stalls）</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: SRE Alerting & Transition to Slide 38 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bell text-accent-indigo"></i>
+                        Grafana 报警最佳实践与向 Slide 38 生产大考的过渡
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Grafana &amp; Alerting</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        结合 Prometheus 告警规则，实现写停顿与内存泄漏的提前拦截：
+                    </p>
+
+                    <!-- Alerting Rule Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8px] text-slate-300 space-y-1">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-triangle-exclamation mr-1"></i> Prometheus Alert Rule (写停顿预警)：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            ALERT RocksDBWriteStallSoon<br/>
+                            &nbsp;&nbsp;IF rocksdb_number_levels_levels_with_slowdown &gt; 0<br/>
+                            &nbsp;&nbsp;FOR 1m<br/>
+                            &nbsp;&nbsp;LABELS { severity = <span class="text-emerald-300">"critical"</span> }<br/>
+                            &nbsp;&nbsp;ANNOTATIONS { summary = <span class="text-emerald-300">"RocksDB 正在发生强制写停顿减速！"</span> }
+                        </p>
+                    </div>
+
+                    <!-- Operational Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>运维铁律</strong>：监控不只是画好看的看板，更是预防 P0 级 OOM 与磁盘被打满的最后防线！</span>
+                    </div>
+
+                    <!-- Transition to Slide 38 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 全链路大考与课后实战 (To Slide 38)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            运维可观测性指标梳理完毕。<strong>在进入本课程的结课大考与动手实战之前，让我们回顾整个专栏的宏观知识图谱与核心通关指南！</strong> 让我们进入下一页 Slide 38！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">37</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[92.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="36.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">运维可观测性与 Prometheus 核心监控指标</span>
+            <a href="38.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="36.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="38.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员掌握如何在生产环境中通过 Prometheus 监控 RocksDB 的健康状态：</span>
+                    “向学员做 SRE 可观测性与指标实战剖析：<br/>
+                    1. **生产环境的可观测性（左侧）**：<br/>
+                    - 在 Spring Boot 中通过 `Statistics` 收集底层 C++ 计数器，并暴露给 Prometheus；<br/>
+                    - 重点监控 `rocksdb_block_cache_hit_ratio`（缓存命中率低于 90% 代表需要扩容内存）和 `rocksdb_compaction_pending_bytes`（压实积压字节数）。<br/>
+                    2. **Prometheus 告警规则（右侧核心）**：<br/>
+                    - 设置 `rocksdb_number_levels_levels_with_slowdown` 报警，一旦触发立即告警，防止写停顿导致线上雪崩。<br/>
+                    3. **引出下文 Slide 38**：监控体系搞定了。接下来让我们进入本讲的尾声，迎接全景复盘与结课大考！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '38.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '36.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

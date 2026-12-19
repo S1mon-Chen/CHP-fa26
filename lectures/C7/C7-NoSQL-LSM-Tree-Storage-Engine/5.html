@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 05 - LSM-Tree 核心思想与追加写哲学 (LSM-Tree Core Philosophy &amp; Append-Only Paradigm)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-teal/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-diagram-project text-rocks-600"></i>
+                <span>Part 01 · 存储引擎物理基石与 LSM 理论溯源</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                LSM-Tree 核心思想与追加写 (Append-Only) 哲学
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Log-Structured Merge-Tree: Out-of-Place Updates, Tombstones, Deferred Batch Merging &amp; Write Path Paradigm Shift
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-feather-pointed text-rocks-600"></i>
+                        异地更新 (Out-of-Place) 与变更改写原语
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">LSM Philosophy</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        1996 年 Patrick O'Neil 等人发表经典论文 <em>The Log-Structured Merge-Tree</em>，彻底颠覆了 B+Tree 原地覆盖修改的桎梏，确立了<strong>纯顺序追加写（Append-Only）</strong>的新范式：
+                    </p>
+
+                    <!-- 3 Core Primitives Cards -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Primitive 1: Out-of-Place Write -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-arrow-right-to-bracket text-emerald-600"></i>
+                                    1. 异地更新与全量追加 (Out-of-Place Update)
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans">写优化核心</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                无论是新键插入（`Insert`）还是已有键修改（`Update`），底层<strong>一律视为新的有序版本日志</strong>直接追加推入内存跳表（MemTable），绝对不发生任何磁盘冷页读取与回写！
+                            </p>
+                        </div>
+
+                        <!-- Primitive 2: Tombstone Delete -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-skull-crossbones text-rose-600"></i>
+                                    2. 墓碑标记与逻辑删除 (Tombstone Marker)
+                                </span>
+                                <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-sans">零磁盘寻道</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                删除操作（`Delete`）绝不扫描磁盘查找旧记录，而是直接写入一条包含该 Key 的<strong>墓碑标记（Tombstone / Deletion Marker）</strong>，在后续异步归并时才真正物理销毁旧数据。
+                            </p>
+                        </div>
+
+                        <!-- Primitive 3: Deferred Batch Merge -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-clock-rotate-left text-indigo-600"></i>
+                                    3. 延迟批量归并 (Deferred Batch Merging)
+                                </span>
+                                <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans">平摊复杂度</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                将实时排序与多版本去重工作<strong>推迟到后台后台异步 Compaction 任务</strong>中进行，使得前台用户写入路径永远享受<strong>纯内存追加 + 顺序 WAL 刷盘</strong>的物理极致性能！
+                            </p>
+                        </div>
+
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>LSM 核心哲学</strong>：用极低的内存开销将写操作全部转化为连续 I/O，<strong>把原本不可承受的随机写开销彻底平摊至后台！</strong></span>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-code-compare text-accent-cyan"></i>
+                        B+Tree 原地覆盖 vs. LSM-Tree 异步归并范式对比
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Write Paradigm</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        两种引擎结构体现了计算机存储体系中<strong>“读优先”与“写优先”</strong>的终极权衡：
+                    </p>
+
+                    <!-- Side-by-side Architectural Comparison Grid -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">对比维度</th>
+                                    <th class="p-1 font-bold text-rose-700">B+Tree (原地修改)</th>
+                                    <th class="p-1 font-bold text-emerald-700">LSM-Tree (异地追加)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">数据写入路径</td>
+                                    <td class="p-1 text-rose-600">随机读入物理页 $\to$ 原地改写 $\to$ 随机刷盘</td>
+                                    <td class="p-1 text-emerald-700 font-bold">顺序写 WAL $\to$ 内存跳表追加 (纯顺序)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">并发控制机制</td>
+                                    <td class="p-1 text-rose-600">页级排他锁 (X-Latch) 与整树级联加锁</td>
+                                    <td class="p-1 text-emerald-700 font-bold">内存无锁跳表 (Lock-Free SkipList)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">基础写放大 (WA)</td>
+                                    <td class="p-1 text-rose-600 font-bold">巨大 ($30\times \sim 600\times$，整页写开销)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">前台仅为 1.0 (后台 Compaction $\sim 10\times$)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">极限写入吞吐</td>
+                                    <td class="p-1 text-slate-600">几千 ~ 3万 QPS (受限于 Buffer Pool)</td>
+                                    <td class="p-1 text-emerald-700 font-bold"><strong>10万 ~ 100万+ QPS (拉满总线)</strong></td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">单点读取代价</td>
+                                    <td class="p-1 text-emerald-700 font-bold">极低 (单次 $\mathcal{O}(\log N)$ 树遍历精准定位)</td>
+                                    <td class="p-1 text-amber-700">较高 (需穿透内存与多层 SSTable)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Mathematical Formula Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-rocks-600"></div>
+                        <div class="text-amber-400 font-bold mb-0.5 flex items-center justify-between">
+                            <span><i class="fa-solid fa-calculator mr-1"></i> LSM-Tree 前台写入平摊复杂度定理：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Write Complexity</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px]">
+                            $$T_{\text{Write}}(\text{LSM}) = \mathcal{O}(1)_{\text{WAL Append}} + \mathcal{O}(\log N_{\text{MemTable}})_{\text{SkipList Insert}} \ll T_{\text{Write}}(\text{B+Tree}) = \mathcal{O}(\text{DiskSeek}) + \mathcal{O}(\text{PageSplit})$$
+                            <span class="text-slate-400 block mt-0.5 text-[7.5px]">
+                                前台写入耗时完全脱离磁盘物理寻道，仅受限于极快的内存总线带宽与 CPU 周期！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Strategic Takeaway -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 进阶思考题 (To Slide 06)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            既然 LSM-Tree 获得了极高的写入吞吐，天下没有免费的午餐——<strong>它的读放大（RA）和空间放大（SA）代价到底有多大？如何用著名的 RUM 猜想对其进行定量衡量？</strong> 让我们进入下一页 Slide 06！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">05</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[12.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="4.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">LSM-Tree 核心思想与追加写哲学</span>
+            <a href="6.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="4.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="6.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解 LSM-Tree 颠覆传统存储的底层哲学：</span>
+                    “向学员做深度理论与思维范式剖析：<br/>
+                    1. **承接上一页痛点**：在 Slide 04 中，我们看到了 B+Tree 为了在原地修改数据，付出了整页刷盘（16KB）、双写缓冲和页分裂锁争用的沉重代价。那如果我们要设计一个写吞吐极高的新引擎，第一条铁律是什么？就是**坚决放弃原地修改（In-Place Update）**！<br/>
+                    2. **剖析左侧三大核心原语**：<br/>
+                    - **异地更新（Out-of-Place）**：用户写数据，永远以追加日志的形式插入内存跳表，不改磁盘旧页；<br/>
+                    - **墓碑标记（Tombstone）**：删除也不去找旧数据，直接写一个带有死亡标记的墓碑；<br/>
+                    - **延迟批量归并（Deferred Merging）**：真正的排序、去重和清理工作，全交由后台线程在夜间或闲暇时异步进行。<br/>
+                    3. **剖析右侧范式对比与复杂度**：<br/>
+                    - B+Tree 是‘写时重载，读时极简’；而 LSM-Tree 是‘写时极简，读时多查’。<br/>
+                    - LSM 的前台写耗时只有顺序追加 WAL + 内存插入跳表的时间，完全摆脱了磁盘物理寻道，因此吞吐轻松突破数十万至百万 QPS！<br/>
+                    4. **引出下文 Slide 06**：天下没有免费的午餐。既然 LSM 把写入优化到了极致，那它在读取和磁盘空间上付出了什么代价呢？下一页 Slide 06，我们将引入著名的 **RUM 猜想**，定量拆解写放大、读放大与空间放大的不可能三角！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '6.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '4.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

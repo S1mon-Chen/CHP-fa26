@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 13 - 磁盘 SSTable 物理文件格式与 Block 布局 (SSTable Block-Based Physical File Format Anatomy)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-boxes-stacked text-rocks-600"></i>
+                <span>Part 02 · RocksDB 核心物理组件与读写全链路追踪</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                磁盘 SSTable (Block-based Table) 物理文件格式详解
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                SSTable Format Anatomy: Data Block Layout, Restart Points Binary Search, Prefix Delta Compression &amp; Footer BlockHandle
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: SSTable Macro Layout & Data Block Micro-structure -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-file-code text-rocks-600"></i>
+                        SSTable 宏观分块布局与 Data Block 微观解剖
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Block Anatomy</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        SSTable 是 RocksDB 在磁盘上的<strong>只读有序物理文件</strong>，以 <strong>Data Block（通常 4KB~64KB）</strong> 为粒度进行数据组织与独立压缩：
+                    </p>
+
+                    <!-- SSTable Macro Layout Stack -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-layer-group mr-1"></i> SSTable 宏观 5 大物理 Block 布局：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Immutable File Layout</span>
+                        </div>
+
+                        <!-- 5 Section Visual Stack -->
+                        <div class="grid grid-cols-5 gap-1 text-center text-[7.5px]">
+                            <div class="p-1 rounded bg-indigo-950/70 border border-indigo-700 text-indigo-200 font-bold">
+                                Data Blocks<br/><span class="text-[6.5px] text-slate-400 font-normal">KV 键值对数据</span>
+                            </div>
+                            <div class="p-1 rounded bg-cyan-950/70 border border-cyan-700 text-cyan-200 font-bold">
+                                Filter Block<br/><span class="text-[6.5px] text-slate-400 font-normal">布隆/Ribbon 过滤</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-600 text-slate-200 font-bold">
+                                Meta Index<br/><span class="text-[6.5px] text-slate-400 font-normal">元数据索引块</span>
+                            </div>
+                            <div class="p-1 rounded bg-amber-950/70 border border-amber-700 text-amber-200 font-bold">
+                                Index Block<br/><span class="text-[6.5px] text-slate-400 font-normal">Data 块索引路由</span>
+                            </div>
+                            <div class="p-1 rounded bg-rose-950/70 border border-rose-700 text-rose-200 font-bold">
+                                Footer (48B)<br/><span class="text-[6.5px] text-slate-400 font-normal">固定尾部索引锚点</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Data Block Microstructure Breakdown Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-compress mr-1"></i> Data Block 内部微观结构与前缀压缩编码：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Restart Interval = 16</span>
+                        </div>
+
+                        <!-- Record Format Breakdown -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-1">
+                            <div class="grid grid-cols-4 gap-1 text-center text-[7px]">
+                                <span class="bg-indigo-900/60 p-0.5 rounded text-indigo-300 font-bold">Shared Key Len (varint32)</span>
+                                <span class="bg-cyan-900/60 p-0.5 rounded text-cyan-300 font-bold">Unshared Key Len (varint32)</span>
+                                <span class="bg-amber-900/60 p-0.5 rounded text-amber-300 font-bold">Value Len (varint32)</span>
+                                <span class="bg-emerald-900/60 p-0.5 rounded text-emerald-300 font-bold">Key Suffix + Value Payload</span>
+                            </div>
+                            <p class="text-[7.5px] text-slate-400 font-sans leading-relaxed">
+                                • <strong>前缀增量压缩（Prefix Delta）</strong>：相邻 Key 共享相同前缀时只存储非共享后缀。例如 <code>"user_1001"</code> 与 <code>"user_1002"</code>，后者仅需记录 <code>shared=7, unshared=1, suffix="2"</code>，空间暴降 60%！
+                            </p>
+                        </div>
+
+                        <!-- Restart Points Array Visual -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                            <div class="flex items-center justify-between text-[7.5px] text-amber-300 font-bold">
+                                <span>[Restart Point 0 (0x00)] [Restart Point 1 (0x80)] ... [Restart Array (uint32_t)] [Num Restarts (uint32_t)]</span>
+                            </div>
+                            <p class="text-[7px] text-slate-400 font-sans leading-relaxed">
+                                • <strong>重启点（Restart Points）</strong>：每隔 16 条 Key 强制重置 <code>shared=0</code>（完整 Key 存储）。Data Block 尾部存放所有重启点在 Block 内的字节偏移数组，实现<strong>Block 内部二分查找（Binary Search）</strong>！
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：前缀压缩大幅压榨空间，重启点数组赋予有序 Block 极速二分检索能力！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Index Block, BlockHandle & Footer Search Traversal -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-compass-drafting text-accent-indigo"></i>
+                        Index Block、Footer 锚点与多级检索寻道
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Index &amp; Footer</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当检索某个 Key 时，RocksDB 遵循<strong>从文件末尾向文件头部反向自底向上路由</strong>的精准索引路径：
+                    </p>
+
+                    <!-- BlockHandle & Footer Visual Card -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-anchor mr-1"></i> Footer (固定 48 字节) 与 BlockHandle 寻址模型：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Fixed 48-Byte Footer</span>
+                        </div>
+
+                        <!-- BlockHandle Concept -->
+                        <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between text-[7.5px]">
+                            <span class="text-indigo-300 font-bold">BlockHandle 结构: <code>[offset: varint64, size: varint64]</code></span>
+                            <span class="text-slate-400">指向任意 Block 的物理字节偏移与长度</span>
+                        </div>
+
+                        <!-- Footer Layout Grid -->
+                        <div class="grid grid-cols-4 gap-1 text-center text-[7px]">
+                            <div class="p-1 rounded bg-indigo-950/60 border border-indigo-700 text-indigo-300">
+                                <strong>Metaindex Handle</strong>
+                                <span class="text-slate-400 block mt-0.5">定位 Filter 元数据</span>
+                            </div>
+                            <div class="p-1 rounded bg-cyan-950/60 border border-cyan-700 text-cyan-300">
+                                <strong>Index Block Handle</strong>
+                                <span class="text-slate-400 block mt-0.5">定位 Data 索引块</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 text-slate-400">
+                                <strong>Padding (0~36B)</strong>
+                                <span class="text-slate-500 block mt-0.5">固定 48B 对齐补齐</span>
+                            </div>
+                            <div class="p-1 rounded bg-rose-950/60 border border-rose-700 text-rose-300 font-bold">
+                                <strong>Magic Number</strong>
+                                <span class="text-slate-400 block mt-0.5">8B 魔数合法性校验</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Query Lookup Traversal Sequence Diagram Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 space-y-1">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-magnifying-glass-location mr-1"></i> 单个 SSTable 内部点查寻道 4 步走：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Lookup Pipeline</span>
+                        </div>
+
+                        <div class="space-y-1 text-[8px]">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong>Step 1. 读取 Footer (最后48B)</strong> $\to$ 解析 Index BlockHandle 偏移</span>
+                                <span class="text-indigo-400">获取索引入口</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong>Step 2. 检查 Filter Block</strong> $\to$ 布隆过滤器判定 Key 是否大概率存在</span>
+                                <span class="text-rose-400 font-bold">不存在直接跳过</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong>Step 3. 检索 Index Block</strong> $\to$ 二分查找分隔 Key 定位目标 Data BlockHandle</span>
+                                <span class="text-amber-400">确定目标 Data Block</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-700 flex items-center justify-between text-emerald-200">
+                                <span><strong>Step 4. 加载 Data Block</strong> $\to$ 重启点二分定位 + 前缀扫描精准还原 Value</span>
+                                <span class="text-emerald-400 font-bold">命中读返回！</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Two-Level Partitioned Indexing Callout -->
+                    <div class="p-2 rounded-xl bg-white border border-slate-200 text-[8px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-sitemap text-indigo-600"></i> 两级分区索引 (Two-Level Partitioned Index)
+                            </span>
+                            <span class="text-[7px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans">大文件优化</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            当单个 SSTable 膨胀至 256MB~2GB 时，Index Block 自身可达数兆。RocksDB 采用<strong>两级索引（Top-Level Index $\to$ Index Partition Blocks）</strong>，内存仅常驻极小的顶级索引，按需加载索引分区，大幅节约内存开销！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Bloom & Ribbon Filter Slide 14 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 下一步微观深剖 (To Slide 14)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            在点查 Step 2 中，我们依赖 Filter Block 极速过滤不可能包含该 Key 的 SSTable。<strong>布隆过滤器（Bloom Filter）的数学原理与误判率如何计算？RocksDB 最新演进的 Ribbon Filter 是如何节省 30% 内存的？</strong> 让我们进入下一页 Slide 14！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">13</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[32.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="12.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">磁盘 SSTable (Block-based Table) 物理文件格式详解</span>
+            <a href="14.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="12.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="14.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员吃透 SSTable 磁盘二进制布局与二分查找机制：</span>
+                    “向学员做深度二进制格式与文件检索剖析：<br/>
+                    1. **SSTable 为什么叫 Block-based Table？**：因为在物理磁盘上，它是按顺序划分为一个个固定或动态大小的 Block（如 4KB、16KB 或 64KB）。每个 Block 是独立进行 Snappy/ZSTD 压缩和 CRC32 校验的单位。<br/>
+                    2. **前缀增量压缩与重启点（左侧核心）**：<br/>
+                    - 很多 Key 有共同的前缀（如 `user_id_1001`, `user_id_1002`）。前缀压缩只存储非重叠后缀，极大地节省了存储空间；<br/>
+                    - 但如果所有 Key 都是增量压缩，检索单个 Key 岂不是要从头顺序解压整个 Block？**重启点（Restart Points）**完美解决了这个矛盾！每隔 16 个 Key 强制存储完整 Key，并在 Block 尾部存放偏移数组，使得检索时可以直接在 Block 内部做**二分查找（Binary Search）**！<br/>
+                    3. **Footer 锚点与寻道流程（右侧核心）**：<br/>
+                    - SSTable 读取的入口在哪里？在文件的最后 **固定 48 字节（Footer）**！读取 Footer 获取 Index Block 和 Filter Block 的物理偏移（BlockHandle），然后查 Index Block 找到目标 Data Block，最后读 Data Block 获取 Value；<br/>
+                    - 如果文件很大，RocksDB 还支持**两级分区索引（Two-Level Partitioned Index）**，避免庞大的 Index Block 撑爆内存。<br/>
+                    4. **引出下文 Slide 14**：在查找 SSTable 之前，如何能在不读磁盘的情况下，以 99% 的概率断定该文件里根本没有我们要找的 Key？下一页 Slide 14，我们将深入剖析 **布隆过滤器（Bloom Filter）与 Ribbon Filter 过滤加速！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '14.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '12.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

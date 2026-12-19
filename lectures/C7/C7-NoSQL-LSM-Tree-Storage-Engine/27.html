@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 27 - 分布式两阶段提交 (2PC) 与 WritePrepared / WriteUnprepared 事务加速</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-rocks-600"></i>
+                <span>Part 04 · 高级特性、事务并发与生态工业级落地</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分布式两阶段提交 (2PC) 与 WritePrepared / WriteUnprepared 事务加速
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Distributed 2PC Transaction Engine: TransactionDB, WritePrepared Optimization &amp; Commit-Time Acceleration for NewSQL
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Distributed 2PC Architecture & TransactionDB -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-rocks-600"></i>
+                        RocksDB <strong>TransactionDB</strong> 与分布式两阶段提交 (2PC)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Distributed 2PC</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当多台机器通过分布式共识协议（如 Raft）组成 NewSQL 集群时，单个 RocksDB 实例必须支持跨节点、跨分片的<strong>两阶段提交（Two-Phase Commit, 2PC）</strong>：
+                    </p>
+
+                    <!-- 2PC Process Flow Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-shuffle mr-1"></i> RocksDB TransactionDB 2PC 执行两阶段：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Prepare &amp; Commit</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-indigo-300 font-mono">1. Prepare 阶段</strong>: 事务协调者（Coordinator）向各参与节点发送 <code>txn->Prepare()</code>。各参与节点将事务日志写入 WAL，并在内存或特殊列族中加锁锁定目标 Key，随后安全落盘但不释放锁。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. Commit 阶段</strong>: 若所有参与者均返回成功 $\to$ 协调者下发 <code>txn->Commit()</code> $\to$ 各参与者写入 Commit Marker 并释放物理行锁。若任一节点失败 $\to$ 下发 <code>Rollback()</code>。
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Traditional 2PC Bottleneck Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-rose-700 flex items-center gap-1">
+                                <i class="fa-solid fa-triangle-exclamation text-rose-600"></i> 传统 2PC 在 LSM 架构下的灾难性写放大瓶颈
+                            </span>
+                            <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-sans font-bold">Write Amplification</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>传统痛点</strong>：在标准 2PC 下，每次 Prepare 都要写一遍 WAL 和 MemTable，Commit 时又要写一遍。这导致 LSM 存储引擎的<strong>写放大倍数翻倍飙升</strong>，严重拖慢分布式事务性能！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：标准 2PC 解决了分布式一致性，但必须通过更高级的提交优化来压榨 LSM 硬件极限！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: WritePrepared & WriteUnprepared Innovations -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-indigo"></i>
+                        WritePrepared 与 WriteUnprepared 事务加速机制
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">WritePrepared / Unprepared</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为解决传统 2PC 写放大灾难，TiKV 与 RocksDB 联合打造了划时代的 <strong>WritePrepared</strong> 与 <strong>WriteUnprepared</strong> 优化方案：
+                    </p>
+
+                    <!-- WritePrepared Mechanics Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-rocket mr-1"></i> WritePrepared 核心加速设计原理：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Pre-Writing to MemTable</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-indigo-300 font-mono">1. Prepare 阶段预写入</strong>: 当事务处于 Prepare 时，引擎直接<strong>将数据写入 MemTable 与 WAL</strong>（此时尚未 Commit）。这使得后续真正 Commit 时<strong>不需要再次搬移数据体量</strong>。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. 极速 Commit Marker</strong>: 最终的 Commit 阶段仅写入一个极轻量的事务提交标识（Commit Timestamp Marker），将 2PC 提交开销压缩至极限！
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Comparison Table: Standard 2PC vs WritePrepared -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">事务维度</th>
+                                    <th class="p-1 font-bold text-rose-700">标准 2PC 模式</th>
+                                    <th class="p-1 font-bold text-emerald-700">WritePrepared 优化模式</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">Prepare 开销</td>
+                                    <td class="p-1 text-slate-600 font-sans">写 WAL 并缓存数据</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">直接写入 MemTable 与 WAL</td>
+                                </tr>
+                                <tr class="bg-rocks-50/50">
+                                    <td class="p-1 font-bold text-rocks-900">Commit 开销</td>
+                                    <td class="p-1 text-rose-600 font-sans">再次重写整批数据到 MemTable</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">仅追加轻量 Commit 标记，极速！</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">分布式性能</td>
+                                    <td class="p-1 text-rose-600 font-sans">写放大严重，吞吐受限</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">吞吐提升数倍，支撑 TiKV 千万级 QPS</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 28 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 分布式引擎工业落地 (To Slide 28)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            单机事务与 2PC 加速解决了分布式一致性底座。<strong>在顶级分布式数据库 TiDB 中，它是如何将 Raft 共识协议与 RocksDB 完美融合成物理双引擎架构的？</strong> 让我们进入下一页 Slide 28！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">27</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[67.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="26.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">二阶段提交 (2PC) 与 WritePrepared 事务加速</span>
+            <a href="28.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="26.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="28.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解分布式系统两阶段提交在 LSM 引擎下的加速演进：</span>
+                    “向学员做深度技术与分布式事务剖析：<br/>
+                    1. **分布式 2PC 的必要性（左侧）**：<br/>
+                    - 当多台机器通过 Raft 形成分布式数据库（如 TiDB）时，一笔订单可能同时修改多个分片。这需要引入协调者和 **两阶段提交（2PC）**；<br/>
+                    - **标准 2PC 的灾难**：在 Prepare 阶段要把数据写一遍，在 Commit 阶段又要重写一遍。对于 LSM 存储引擎而言，这会让写放大直接翻倍，导致分布式事务吞吐大跌。<br/>
+                    2. **WritePrepared 机制的精妙破局（右侧核心）**：<br/>
+                    - TiKV 团队为 RocksDB 贡献了 **WritePrepared** 优化；<br/>
+                    - 在 Prepare 阶段，引擎直接把数据写入 MemTable 和 WAL（虽然还没 Commit）；<br/>
+                    - 到了最终的 Commit 阶段，**不需要再次搬移数据**，仅仅追加一个轻量的 Commit 标记即可！这彻底消除了 2PC 带来的写放大惩罚。<br/>
+                    3. **引出下文 Slide 28**：解决了分布式 2PC 的写放大后，**在真实的 NewSQL 分布式数据库中，它是如何用两个 RocksDB 实例同时管理 Raft 日志和业务数据的？** 让我们进入下一页 Slide 28！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '28.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '26.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

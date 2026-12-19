@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 22 - 写停顿消除与限流平滑算法 (Write Stall Elimination &amp; RateLimiter Tuning)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-emerald-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-gauge-high text-emerald-600"></i>
+                <span>Part 03 · 压实机制 (Compaction) 策略与写停顿治理</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                写停顿消除与限流平滑算法：RateLimiter 与动态调优
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Write Stall Elimination: High/Low Priority Thread Pool Partitioning, RateLimiter Token Bucket, and Dynamic Write Delay Smoothing
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Production Tuning Parameters & Thread Pool Partitioning -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sliders text-rocks-600"></i>
+                        生产级内核调优：门限放宽与后台线程池隔离
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Kernel Tuning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        彻底消除写停顿的第一道防线是<strong>增强后台吞吐算力并精细化调优门限阈值</strong>，避免过早触碰硬停顿红线：
+                    </p>
+
+                    <!-- Key Production Tuning Parameters Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">核心调优参数</th>
+                                    <th class="p-1 font-bold text-slate-500">官方默认值</th>
+                                    <th class="p-1 font-bold text-emerald-700">工业推荐值</th>
+                                    <th class="p-1 font-bold text-indigo-700">治理机理</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>max_background_jobs</code></td>
+                                    <td class="p-1 text-slate-400">2 (过小)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">8 ~ 16 (按 CPU)</td>
+                                    <td class="p-1 text-slate-600 font-sans">大幅提升 Flush &amp; Compaction 并发算力</td>
+                                </tr>
+                                <tr class="bg-rocks-50/30">
+                                    <td class="p-1 font-bold text-rocks-900"><code>level0_slowdown_writes_trigger</code></td>
+                                    <td class="p-1 text-slate-400">20</td>
+                                    <td class="p-1 text-emerald-700 font-bold">30 ~ 40</td>
+                                    <td class="p-1 text-slate-600 font-sans">放宽 L0 容忍度，允许突发流量小范围积压</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>level0_stop_writes_trigger</code></td>
+                                    <td class="p-1 text-slate-400">36</td>
+                                    <td class="p-1 text-emerald-700 font-bold">48 ~ 64</td>
+                                    <td class="p-1 text-slate-600 font-sans">推迟硬停顿熔断点，为后台下沉争取时间</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>soft_pending_compaction_bytes_limit</code></td>
+                                    <td class="p-1 text-slate-400">64 GB</td>
+                                    <td class="p-1 text-emerald-700 font-bold">128 ~ 256 GB</td>
+                                    <td class="p-1 text-slate-600 font-sans">扩大待压缩字节软上限，平抑深层堆积</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Thread Pool Priority Partitioning Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-arrows-split-up-and-left mr-1"></i> 后台线程池高低优先级物理隔离 (Priority Partitioning)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Thread Isolation</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1.5 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block"><i class="fa-solid fa-bolt mr-1"></i> High Priority Pool (Flush 专用)</strong>
+                                <span>分配 2~4 个独立线程专用于 MemTable $\to$ L0 刷盘，保证内存迅速腾出，<strong>杜绝 MemTable 积压死锁</strong>！</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-indigo-950/60 border border-indigo-700 text-indigo-200 space-y-0.5">
+                                <strong class="text-indigo-300 font-mono block"><i class="fa-solid fa-layer-group mr-1"></i> Low Priority Pool (Compaction 专用)</strong>
+                                <span>分配 6~12 个线程负责深层 SSTable 归并，即使大合并耗时数分钟，也<strong>绝不抢占高优先级 Flush 资源</strong>！</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>黄金法则</strong>：永远保证 Flush 线程池具备最高调度优先级，保住内存防线即可守住系统不 OOM！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: RateLimiter Token Bucket & Adaptive Dynamic Smoothing -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-water text-accent-indigo"></i>
+                        RateLimiter 令牌桶限流与自适应平滑算法
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">RateLimiter</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        突发写入浪涌会瞬间击垮后台归并。RocksDB 引入 <strong>RateLimiter 削峰填谷</strong> 与 <strong>动态减速平滑机制</strong>：
+                    </p>
+
+                    <!-- Token Bucket Architecture Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-shield-halved mr-1"></i> RateLimiter 令牌桶流量整形 (Traffic Shaping)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Token Bucket</span>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            将磁盘写入带宽预算（如 200 MB/s）按 $100\mu\text{s}$ 粒度细分发放令牌。前台写与后台 Compaction 必须<strong>先申请令牌再发起 I/O</strong>，将离散的写入脉冲转化为平稳的水流。
+                        </p>
+
+                        <!-- Math Formula: Delayed Write Rate -->
+                        <div class="text-center text-cyan-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{Rate}_{\text{delayed}} = \max\left( \text{min\_rate}, \text{Rate}_{\text{current}} \times \left(1 - \frac{N_{L0} - N_{\text{slowdown}}}{N_{\text{stop}} - N_{\text{slowdown}}}\right) \right)$$
+                        </div>
+
+                        <p class="text-[7px] text-slate-400 font-sans leading-tight">
+                            • <strong>动态平滑特性 (`delayed_write_rate`)</strong>：一旦 $N_{L0} \ge 30$，系统不再粗暴挂起线程，而是线性注入微秒级休眠逐步压低写入，<strong>消除 P99 锯齿波抖动（Jitter）</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Comparison Grid: Before vs After RateLimiter -->
+                    <div class="grid grid-cols-2 gap-2 text-[8px] font-mono">
+                        <div class="p-2 rounded-xl bg-white border border-rose-200 shadow-sm space-y-1">
+                            <div class="font-bold text-rose-700 flex items-center gap-1 border-b border-rose-100 pb-0.5">
+                                <i class="fa-solid fa-xmark"></i> 未开启限流 (剧烈抖动)
+                            </div>
+                            <p class="text-[7.5px] text-slate-600 font-sans leading-tight">
+                                • 前 2 分钟：500K QPS (极速)<br/>
+                                • 第 3 分钟：<strong>0 QPS 卡死 5 秒</strong> (写停顿)<br/>
+                                • P99 延迟：从 20 $\mu\text{s}$ 飙至 5,000 ms
+                            </p>
+                        </div>
+                        <div class="p-2 rounded-xl bg-white border border-emerald-200 shadow-sm space-y-1">
+                            <div class="font-bold text-emerald-700 flex items-center gap-1 border-b border-emerald-100 pb-0.5">
+                                <i class="fa-solid fa-check"></i> 开启 RateLimiter (削峰填谷)
+                            </div>
+                            <p class="text-[7.5px] text-slate-600 font-sans leading-tight">
+                                • 全程平稳：稳定在 150K QPS<br/>
+                                • <strong>零写停顿、零卡死</strong> (零硬阻塞)<br/>
+                                • P99 延迟：平稳控制在 &lt; 2 ms
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Transition to Large Value BlobDB Slide 23 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 进阶架构破局 (To Slide 23)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            限流与线程池解决了吞吐平滑问题。<strong>但如果单条记录的 Value 非常大（如 1KB~1MB），频繁 Compaction 搬移大 Value 会导致写放大急剧恶化！现代 RocksDB 是如何通过 WiscKey 键值分离（BlobDB / Titan）彻底化解这一矛盾的？</strong> 让我们进入下一页 Slide 23！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">22</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[55.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="21.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">写停顿消除与限流平滑算法</span>
+            <a href="23.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="21.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="23.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员掌握生产级消除写停顿的两大核心杀手锏：</span>
+                    “向学员做深度工业级调优与算法实战剖析：<br/>
+                    1. **承接上一页痛点**：在 Slide 21 中，我们看到了 Write Stalls 会导致 P99 延迟从微秒级恶化到数秒，甚至引发集群雪崩。那么作为架构师，我们在生产上该如何彻底治理写停顿？<br/>
+                    2. **杀手锏 1：参数调优与线程池高低优先级隔离（左侧核心）**：<br/>
+                    - **增大 `max_background_jobs`**：默认的 2 个后台任务根本不足以支撑高速 NVMe 固态硬盘，生产环境通常根据 CPU 核数配置为 8~16 个；<br/>
+                    - **高低优先级隔离**：将线程池拆分为 **High Priority（专门负责 Flush 刷盘）** 与 **Low Priority（负责 Compaction 归并）**。这样即使底层 L5/L6 正在进行耗时几分钟的大归并，也不会阻塞内存 MemTable 落盘，彻底守住不发生 OOM 的生命线；<br/>
+                    - **放宽 L0 触发阈值**：将 `slowdown` 从 20 放宽到 30~40，将 `stop` 从 36 提高到 48~64。<br/>
+                    3. **杀手锏 2：RateLimiter 削峰填谷与自适应注入平滑（右侧核心）**：<br/>
+                    - 如果业务前台突然涌入超大流量，单纯提高并发依然可能被打崩。此时必须开启 **RateLimiter 令牌桶限流**；<br/>
+                    - 配合 `delayed_write_rate`，当 L0 开始积压时，系统自适应地向写线程注入微秒级休眠逐步降速，把‘前面飞快、突然卡死 5 秒’的剧烈锯齿波，平滑整形为‘全程稳定运行’的平稳波形，将 P99 牢牢锁死在 2ms 以内！<br/>
+                    4. **引出下文 Slide 23**：虽然限流与线程池调优效果显著，但如果写入的数据 Value 很大（如几 KB 到几 MB），每次 Compaction 重复搬运大 Value 仍然会导致严重的写放大。下一页 Slide 23，我们将学习彻底解决大 Value 问题的核心架构——**WiscKey 键值分离（BlobDB / Titan）！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '23.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '21.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

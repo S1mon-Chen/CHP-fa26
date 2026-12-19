@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 19 - 分级分层 (Size-Tiered) vs. 通用 (Universal) vs. FIFO 压缩对比 (Compaction Strategy Comparison)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cubes-stacked text-rocks-600"></i>
+                <span>Part 03 · 压实机制 (Compaction) 策略与写停顿治理</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分级分层 (Size-Tiered) vs. 通用 (Universal) vs. FIFO 压缩对比
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Compaction Strategies Trade-offs: Size-Tiered (STCS), Universal (Tiered/Tiered-Leveled), FIFO Mechanics &amp; Multi-Dimensional Selection Matrix
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Strategy Deep Dive (STCS, Universal, FIFO) -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-code-compare text-rocks-600"></i>
+                        三大非分层压缩策略的核心物理机制
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">3 Core Strategies</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        除经典 Leveled Compaction 之外，面对不同工作负载（写极端密集、时序流、只追加日志），RocksDB 提供了三大专用策略：
+                    </p>
+
+                    <!-- 3 Strategy Breakdown Cards -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Strategy 1: Size-Tiered (STCS) -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-layer-group text-indigo-600"></i>
+                                    1. 分级分层压缩 (Size-Tiered / STCS · Cassandra 经典)
+                                </span>
+                                <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">写优化 / 空间代价大</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                • <strong>归并规则</strong>：按文件体积分类，当同等大小的 SSTable 累积达到阈值（默认 4 个）时，合并为 1 个大 4 倍的 SSTable。<br/>
+                                • <strong>优缺点</strong>：写放大显著低于 Leveled（$\text{WA} \approx 4\sim8$）；但<strong>空间放大极高（$\text{SA} \ge 2.0$）</strong>，大合并时需预留 50% 冗余磁盘空间！
+                            </p>
+                        </div>
+
+                        <!-- Strategy 2: Universal Compaction -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-bolt text-cyan-600"></i>
+                                    2. 通用压缩策略 (Universal Compaction · 极致低写放大)
+                                </span>
+                                <span class="text-[7.5px] bg-cyan-100 text-cyan-800 px-1 py-0.2 rounded font-sans font-bold">超高吞吐写入</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                • <strong>归并规则</strong>：所有 SSTable 视为单个有序列表（按时间排序）。仅在<strong>大小比例失衡</strong>或<strong>单文件累积超过预设阈值</strong>时触发批量全量合并。<br/>
+                                • <strong>优缺点</strong>：将写放大压至极低（$\text{WA} \approx 2\sim4$），适合写极其密集场景；缺点是点查与范围扫描需跨多文件，读放大与空间放大较高。
+                            </p>
+                        </div>
+
+                        <!-- Strategy 3: FIFO Compaction -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-clock-rotate-left text-emerald-600"></i>
+                                    3. 先进先出压缩 (FIFO Compaction · 纯时序/环形缓存)
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">写放大 $\approx 1.0$</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                • <strong>归并规则</strong>：<strong>几乎不做多路外排序归并</strong>！只在 L0 顺序落盘。当总存储超出 `max_table_size` 或超时 TTL 时，直接物理调用 `unlink()` 删除最旧的 SSTable。<br/>
+                                • <strong>适用场景</strong>：纯内存/磁盘时序监控、审计流水日志缓存。写放大逼近理论下限 $\mathbf{1.0}$，零额外 CPU/IO 开销！
+                            </p>
+                        </div>
+
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>第一性原理</strong>：没有万能的压缩策略，只有<strong>根据写入/读取比与磁盘预算做出的精确物理折中</strong>！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Multi-Dimensional Selection Matrix & Workload Decision Tree -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-table-cells text-accent-indigo"></i>
+                        四大压缩策略综合决策矩阵 (Decision Matrix)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Strategy Matrix</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        将四大主流压缩策略置于 <strong>RUM 三维物理空间与生产业务负载</strong> 下全面对标：
+                    </p>
+
+                    <!-- Comprehensive Comparison Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">压缩策略</th>
+                                    <th class="p-1 font-bold text-rose-700">写放大 (WA)</th>
+                                    <th class="p-1 font-bold text-indigo-700">读放大 (RA)</th>
+                                    <th class="p-1 font-bold text-amber-700">空间放大 (SA)</th>
+                                    <th class="p-1 font-bold text-emerald-700">最佳适用工业场景</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr class="bg-rocks-50/40">
+                                    <td class="p-1 font-bold text-slate-900">Leveled (默认首选)</td>
+                                    <td class="p-1 text-rose-600 font-bold">$10\sim30\times$ (较高)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$\mathcal{O}(L) \approx 1\sim2\text{ I/O}$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$\sim 1.11\times$ (极优)</td>
+                                    <td class="p-1 text-slate-600 font-sans">通用读多写多、TiKV/NewSQL 底座</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">Size-Tiered (STCS)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">$4\sim8\times$ (较低)</td>
+                                    <td class="p-1 text-amber-600">较高 (单层多重叠)</td>
+                                    <td class="p-1 text-rose-600 font-bold">$2.0\sim3.0\times$ (需预留50%)</td>
+                                    <td class="p-1 text-slate-600 font-sans">写重于读、存储预算充裕场景</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">Universal</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$2\sim4\times$ (极低)</td>
+                                    <td class="p-1 text-rose-600">高 (全扫描开销大)</td>
+                                    <td class="p-1 text-amber-600">$1.5\sim2.0\times$</td>
+                                    <td class="p-1 text-slate-600 font-sans">超高频数据采集、闪存寿命敏感型</td>
+                                </tr>
+                                <tr class="bg-emerald-50/50">
+                                    <td class="p-1 font-bold text-emerald-900">FIFO</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$\approx 1.0$ (理论极限)</td>
+                                    <td class="p-1 text-amber-600">中等 (L0 多文件)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$1.0\times$ (无多版本)</td>
+                                    <td class="p-1 text-emerald-700 font-sans font-bold">时序监控、TTL 缓存、Log 流</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Workload Decision Tree Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-diagram-project mr-1"></i> 企业级策略选型快速决策流程：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Selection Tree</span>
+                        </div>
+
+                        <div class="space-y-1 text-[8px] font-sans">
+                            <div class="flex items-center justify-between p-1 rounded bg-slate-800 border border-slate-700">
+                                <span><strong>Q1: 是否为带过期时间的时序或缓存流？</strong></span>
+                                <span class="text-emerald-300 font-bold font-mono">Yes $\to$ 选用 FIFO 压缩</span>
+                            </div>
+                            <div class="flex items-center justify-between p-1 rounded bg-slate-800 border border-slate-700">
+                                <span><strong>Q2: 写入量极高且 SSD 磨损敏感，读多按批量扫？</strong></span>
+                                <span class="text-cyan-300 font-bold font-mono">Yes $\to$ 选用 Universal 压缩</span>
+                            </div>
+                            <div class="flex items-center justify-between p-1 rounded bg-slate-800 border border-slate-700">
+                                <span><strong>Q3: 综合型业务（点查低延迟、空间利用率优先）？</strong></span>
+                                <span class="text-amber-300 font-bold font-mono">Default $\to$ 选用 Leveled 压缩</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Transition to Slide 20 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 下一步数学定量 (To Slide 20)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            明确了四大策略的特征后，在生产环境下最常用的 Leveled Compaction 内部，<strong>写放大（WA）、读放大（RA）与空间放大（SA）到底是如何通过几何级数精确数学推导出来的？</strong> 让我们进入下一页 Slide 20！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">19</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[47.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="18.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分级分层 vs. 通用 vs. FIFO 压缩对比</span>
+            <a href="20.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="18.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="20.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解多策略压缩在 RUM 空间的工程权衡与选型决策：</span>
+                    “向学员做深度策略对比与工业选型剖析：<br/>
+                    1. **跳出 Leveled 的思维定势（左侧核心）**：<br/>
+                    - 在 Slide 18 中我们详细学习了 Leveled Compaction，它通过保证单层区间互斥获得了极佳的读性能和低空间放大，但其代价是高达 10~30 倍的写放大（WA）；<br/>
+                    - **Size-Tiered (STCS)**：Cassandra 的看家本领，只把同等大小的文件合并，写放大显著减小，但致命缺陷是空间放大高达 2.0~3.0（在合并大文件时需要预留一倍磁盘空间，容易磁盘爆仓）；<br/>
+                    - **Universal Compaction**：适用于极致写入场景，将写放大压至 2~4 之间，适合超大并发写入；<br/>
+                    - **FIFO Compaction**：专为时序数据设计，超期文件直接丢弃，写放大逼近 1.0，零归并开销！<br/>
+                    2. **四大策略决策树与矩阵（右侧核心）**：<br/>
+                    - 带领学员看右侧的决策矩阵与决策树：如果是带 TTL 的时序数据，首选 FIFO；如果是通用 TP 业务（如 TiKV/MySQL 插件），首选 Leveled；如果是极端写密集且磁盘容量充裕，选 Universal。<br/>
+                    3. **引出下文 Slide 20**：既然不同策略在写放大、读放大和空间放大上各有取舍，那么在生产中最通用的 Leveled Compaction 下，**WA、RA 与 SA 的具体数学公式是如何推导出来的？** 下一页 Slide 20，我们将展开严谨的数学定量推导！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '20.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '18.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

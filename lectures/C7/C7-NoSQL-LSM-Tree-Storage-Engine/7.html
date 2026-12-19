@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 07 - 经典 LSM-Tree 分层演进：$C_0$ 内存树与 $C_1 \dots C_k$ 磁盘树模型 (Classic LSM-Tree Hierarchy)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-tree text-rocks-600"></i>
+                <span>Part 01 · 存储引擎物理基石与 LSM 理论溯源</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                经典 LSM-Tree 分层演进：$C_0$ 内存树与 $C_1 \dots C_k$ 磁盘树模型
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Classic LSM-Tree Hierarchy: Two-Component ($C_0/C_1$) Rolling Merge, Multi-Component Escalation &amp; Amortized I/O Complexity
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Two-Component Model & Rolling Merge Mechanism -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-arrows-split-up-and-left text-rocks-600"></i>
+                        双组件模型 (Two-Component) 与滚动归并 (Rolling Merge)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">1996 O'Neil Model</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Patrick O'Neil 在 1996 年经典论文中首先定义了最基础的<strong>双组件 LSM-Tree 结构</strong>，确立了内存缓冲与磁盘归并的运作基石：
+                    </p>
+
+                    <!-- Two-Component Visual Schema -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-2">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-layer-group mr-1"></i> 经典双组件内存-磁盘分层物理拓扑：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Rolling Merge</span>
+                        </div>
+
+                        <!-- C0 and C1 Architecture Grid -->
+                        <div class="grid grid-cols-2 gap-2 text-center">
+                            <!-- C0 Tree -->
+                            <div class="p-2 rounded-lg bg-emerald-950/40 border border-emerald-700/60 text-emerald-200">
+                                <span class="font-bold text-emerald-300 block text-[9.5px]">1. 内存 $C_0$ 树 (RAM)</span>
+                                <span class="text-[7.5px] text-slate-400 mt-0.5 block">纯内存动态有序树（AVL / 红黑树 / 跳表）</span>
+                                <span class="mt-1 inline-block px-1.5 py-0.2 rounded bg-emerald-900/60 text-emerald-300 text-[7px] font-sans">毫秒零寻道写入</span>
+                            </div>
+
+                            <!-- C1 Tree -->
+                            <div class="p-2 rounded-lg bg-indigo-950/40 border border-indigo-700/60 text-indigo-200">
+                                <span class="font-bold text-indigo-300 block text-[9.5px]">2. 磁盘 $C_1$ 树 (Disk)</span>
+                                <span class="text-[7.5px] text-slate-400 mt-0.5 block">100% 紧凑满填充 B-Tree 变体（类似只读 SSTable）</span>
+                                <span class="mt-1 inline-block px-1.5 py-0.2 rounded bg-indigo-900/60 text-indigo-300 text-[7px] font-sans">100% 顺序连续块</span>
+                            </div>
+                        </div>
+
+                        <!-- Rolling Merge Flow Banner -->
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 text-center text-[8px] text-slate-300">
+                            <span class="text-amber-400 font-bold">滚动归并过程 (The Emptying Process)</span>: 当 $C_0$ 容量达到阈值，归并游标（Cursor）以多路归并算法扫描 $C_0$ 与 $C_1$ 对应节点，<strong>批量顺序写入新的连续物理磁盘块并解除旧块映射</strong>！
+                        </div>
+                    </div>
+
+                    <!-- 3 Key Advantages -->
+                    <div class="space-y-1 text-[8.5px] font-mono">
+                        <div class="p-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-start gap-1.5">
+                            <i class="fa-solid fa-circle-check text-emerald-600 mt-0.5 text-[8px] shrink-0"></i>
+                            <div><strong>消除磁盘随机写</strong>：写入仅在内存 $C_0$ 发生，磁盘 $C_1$ 仅以成批大块顺序 I/O 形式更新。</div>
+                        </div>
+                        <div class="p-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-start gap-1.5">
+                            <i class="fa-solid fa-circle-check text-emerald-600 mt-0.5 text-[8px] shrink-0"></i>
+                            <div><strong>消除 B+Tree 节点空洞</strong>：$C_1$ 节点在归并重写时完全填满（100% 存储密度），空间利用率逼近理论极限。</div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-info text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>双组件局限</strong>：当数据膨胀到 TB 级时，$C_1$ 过大导致每次 $C_0$ 溢出需重写庞大的 $C_1$，写放大迅速失控！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Multi-Component Escalation & Geometric Scaling -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sitemap text-accent-indigo"></i>
+                        多组件级联扩展 ($C_0 \dots C_k$) 与平摊 I/O 定理
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Geometric Scaling</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为解决双组件在大规模数据下的写放大瓶颈，LSM-Tree 演进出<strong>多组件级联分层结构（Multi-Component Architecture）</strong>：
+                    </p>
+
+                    <!-- Multi-Component Cascade Visual Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">层级树组件</th>
+                                    <th class="p-1 font-bold text-indigo-700">物理介质</th>
+                                    <th class="p-1 font-bold text-emerald-700">典型容量比例 (Factor $T=10$)</th>
+                                    <th class="p-1 font-bold text-slate-700">访问特征</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-emerald-700 font-sans">$C_0$ 树 (内存根)</td>
+                                    <td class="p-1 text-slate-700">DRAM 内存</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$64\text{ MB} \sim 256\text{ MB}$ (基线)</td>
+                                    <td class="p-1 text-slate-600 font-sans">极高频读写 / 动态无锁跳表</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-indigo-700 font-sans">$C_1$ 树 (第 1 层)</td>
+                                    <td class="p-1 text-slate-700">高速 NVMe SSD</td>
+                                    <td class="p-1 text-indigo-700 font-bold">$10 \times |C_0| \approx 2.5\text{ GB}$</td>
+                                    <td class="p-1 text-slate-600 font-sans">首层磁盘文件 / 频繁归并</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-purple-700 font-sans">$C_2$ 树 (第 2 层)</td>
+                                    <td class="p-1 text-slate-700">高速 NVMe SSD</td>
+                                    <td class="p-1 text-purple-700 font-bold">$10 \times |C_1| \approx 25\text{ GB}$</td>
+                                    <td class="p-1 text-slate-600 font-sans">温数据 / 较大批量归并</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">$C_k$ 树 (底层)</td>
+                                    <td class="p-1 text-slate-700">SSD / 混合存储</td>
+                                    <td class="p-1 text-slate-800 font-bold">$10^k \times |C_0| \approx \text{数 TB}\sim\text{PB}$</td>
+                                    <td class="p-1 text-slate-600 font-sans">冷数据 / 占据 90%+ 实际空间</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Mathematical Formula Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-rocks-600"></div>
+                        <div class="text-amber-400 font-bold mb-0.5 flex items-center justify-between">
+                            <span><i class="fa-solid fa-calculator mr-1"></i> 多组件 LSM 平摊写入 I/O 成本定理：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Amortized I/O</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px]">
+                            $$\text{Cost}_{\text{Amortized}}(\text{Write}) = \mathcal{O}\left( \frac{T}{B} \cdot k \right) = \mathcal{O}\left( \frac{T}{B} \cdot \log_T \left(\frac{N}{|C_0|}\right) \right) \ll \mathcal{O}(1)_{\text{Random Seek}}$$
+                            <span class="text-slate-400 block mt-0.5 text-[7.5px]">
+                                其中 $T$ 为层级放大倍数（通常为 10），$B$ 为磁盘页包含记录数（如 $B \approx 100$）。单条写入的磁盘物理平摊开销远小于一次随机寻道！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Transition to Modern SSTable & Slide 08 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 从学术理论走向工业实现 (To Slide 08)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            经典 LSM-Tree 论文奠定了分层多路归并的数学模型。但论文中的 $C_1 \dots C_k$ 树依然采用了传统的复杂 B-Tree 节点。<strong>Google 与 Meta 是如何将 $C_i$ 抽象彻底重构成完全只读不可变的 SSTable，并由此诞生了现代工业级标准 LevelDB 与 RocksDB？</strong> 让我们进入下一页 Slide 08！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">07</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[17.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="6.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">经典 LSM-Tree 分层演进</span>
+            <a href="8.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="6.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="8.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解经典学术 LSM 论文的树分层与平摊成本模型：</span>
+                    “向学员做深度理论溯源与推导解析：<br/>
+                    1. **承接上一页 RUM 猜想**：在 Slide 06 中，我们确立了 LSM-Tree 是‘写优化’的产物。那么在 1996 年 Patrick O'Neil 提出 LSM-Tree 时，他是如何在数学上证明其写性能远超传统 B-Tree 的？<br/>
+                    2. **双组件模型（左侧）**：<br/>
+                    - **$C_0$ 树**：纯内存动态结构（红黑树、AVL 或跳表），写操作纳秒级直接写入内存，完全不触发磁盘 I/O；<br/>
+                    - **$C_1$ 树**：磁盘上 100% 满填充紧凑节点。当 $C_0$ 满时，启动**滚动归并（Rolling Merge）**，像拉链一样扫描 $C_0$ 和 $C_1$，顺序追加写回新的磁盘块并回收旧块。<br/>
+                    3. **多组件级联分层（右侧核心推导）**：<br/>
+                    - 为什么双组件不够？因为数据量达到 TB 级时，$C_1$ 极大，$C_0$ 每次刷盘都要重写整个 $C_1$，写放大不可承受！<br/>
+                    - 因此扩展为 $C_0 \to C_1 \to \dots \to C_k$，容量呈几何倍数（如 10 倍）增长；<br/>
+                    - **平摊 I/O 复杂度**：单条写入平摊的磁盘字节数只有 $\mathcal{O}(\frac{T}{B} \log N)$，当每个物理页能容纳 $B=100$ 条记录时，这个代价远小于传统 B+Tree 的 1 次随机寻道！<br/>
+                    4. **引出下文 Slide 08**：经典论文虽然证明了平摊算法，但当时磁盘树依然采用了可变 B-Tree 节点。直到 2006 年 Google 提出 Bigtable，才真正确立了完全不可变的 **SSTable** 物理文件格式，并催生了 LevelDB 与 RocksDB！下一页 Slide 08，我们将一览 LSM 工业化演进史！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '8.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '6.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

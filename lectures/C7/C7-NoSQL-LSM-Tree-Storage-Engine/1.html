@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 01 - 第 7 讲：LSM-Tree 存储引擎机制与 RocksDB 内部架构 (Course Title &amp; Panoramic Navigation)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#c2410c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cubes-stacked text-rocks-600"></i>
+                <span>Unit 03 · Modern Data Infrastructure &amp; Storage Engines</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        LSM-Tree 存储引擎机制：RocksDB 内部架构与高吞吐持久化
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                        LSM-Tree Storage Engine: RocksDB Architecture, Compaction Mechanics, Write Stall Governance &amp; High-Throughput Persistence
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-amber-400 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-brands fa-rust text-rocks-500"></i>
+                        <span>RocksDB v8.x+ / TiKV / Flink Core</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 5 Parts Panorama Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-5 gap-3.5 my-auto">
+            
+            <!-- Part 01 Card -->
+            <div class="flex flex-col justify-between p-3.5 rounded-2xl border border-blue-200 bg-blue-50/60 hover:bg-blue-50 transition soft-shadow group">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-blue-200/80 mb-2">
+                        <span class="w-6 h-6 rounded-lg bg-blue-600 text-white font-bold text-xs flex items-center justify-center font-mono">01</span>
+                        <span class="text-[9px] font-mono font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">S01 - S08</span>
+                    </div>
+                    <h3 class="text-xs font-bold text-blue-950 font-sans leading-tight">物理基石与 LSM 理论溯源</h3>
+                    <p class="text-[9px] text-slate-600 font-sans mt-1.5 leading-relaxed">
+                        • 随机写与追加写物理鸿沟<br/>
+                        • B+Tree 原地更新写放大痛点<br/>
+                        • RUM 猜想与三大约束权衡<br/>
+                        • Bigtable $\to$ LevelDB 演进
+                    </p>
+                </div>
+                <div class="mt-2 pt-2 border-t border-blue-100 font-mono text-[8px] text-blue-800 flex items-center justify-between">
+                    <span>追加写哲学</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] group-hover:translate-x-0.5 transition"></i>
+                </div>
+            </div>
+
+            <!-- Part 02 Card -->
+            <div class="flex flex-col justify-between p-3.5 rounded-2xl border border-rocks-200 bg-rocks-50/60 hover:bg-rocks-50 transition soft-shadow group">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-rocks-200/80 mb-2">
+                        <span class="w-6 h-6 rounded-lg bg-rocks-600 text-white font-bold text-xs flex items-center justify-center font-mono">02</span>
+                        <span class="text-[9px] font-mono font-bold text-rocks-700 bg-rocks-100 px-1.5 py-0.5 rounded">S09 - S16</span>
+                    </div>
+                    <h3 class="text-xs font-bold text-rocks-950 font-sans leading-tight">RocksDB 物理组件与读写全链路</h3>
+                    <p class="text-[9px] text-slate-600 font-sans mt-1.5 leading-relaxed">
+                        • MemTable 跳表与并发写入<br/>
+                        • WAL 组提交与崩溃恢复<br/>
+                        • SSTable Block 物理格式<br/>
+                        • Bloom &amp; Ribbon 过滤加速
+                    </p>
+                </div>
+                <div class="mt-2 pt-2 border-t border-rocks-100 font-mono text-[8px] text-rocks-800 flex items-center justify-between">
+                    <span>读写全链路</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] group-hover:translate-x-0.5 transition"></i>
+                </div>
+            </div>
+
+            <!-- Part 03 Card -->
+            <div class="flex flex-col justify-between p-3.5 rounded-2xl border border-purple-200 bg-purple-50/60 hover:bg-purple-50 transition soft-shadow group">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-purple-200/80 mb-2">
+                        <span class="w-6 h-6 rounded-lg bg-purple-600 text-white font-bold text-xs flex items-center justify-center font-mono">03</span>
+                        <span class="text-[9px] font-mono font-bold text-purple-700 bg-purple-100 px-1.5 py-0.5 rounded">S17 - S24</span>
+                    </div>
+                    <h3 class="text-xs font-bold text-purple-950 font-sans leading-tight">压实 (Compaction) 与写停顿治理</h3>
+                    <p class="text-[9px] text-slate-600 font-sans mt-1.5 leading-relaxed">
+                        • Leveled vs. Size-Tiered 归并<br/>
+                        • WA / RA / SA 数学定量推导<br/>
+                        • Write Stalls 熔断防雪崩<br/>
+                        • WiscKey / BlobDB 键值分离
+                    </p>
+                </div>
+                <div class="mt-2 pt-2 border-t border-purple-100 font-mono text-[8px] text-purple-800 flex items-center justify-between">
+                    <span>性能压实优化</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] group-hover:translate-x-0.5 transition"></i>
+                </div>
+            </div>
+
+            <!-- Part 04 Card -->
+            <div class="flex flex-col justify-between p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/60 hover:bg-emerald-50 transition soft-shadow group">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-emerald-200/80 mb-2">
+                        <span class="w-6 h-6 rounded-lg bg-emerald-600 text-white font-bold text-xs flex items-center justify-center font-mono">04</span>
+                        <span class="text-[9px] font-mono font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">S25 - S32</span>
+                    </div>
+                    <h3 class="text-xs font-bold text-emerald-950 font-sans leading-tight">事务并发与生态工业级落地</h3>
+                    <p class="text-[9px] text-slate-600 font-sans mt-1.5 leading-relaxed">
+                        • MVCC 快照与 2PC WritePrepared<br/>
+                        • TiKV (Raft + RocksDB) 双引擎<br/>
+                        • Flink 超大状态与增量检查点<br/>
+                        • NVMe ZNS 闪存直驱重塑
+                    </p>
+                </div>
+                <div class="mt-2 pt-2 border-t border-emerald-100 font-mono text-[8px] text-emerald-800 flex items-center justify-between">
+                    <span>工业基础设施</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] group-hover:translate-x-0.5 transition"></i>
+                </div>
+            </div>
+
+            <!-- Part 05 Card -->
+            <div class="flex flex-col justify-between p-3.5 rounded-2xl border border-amber-200 bg-amber-50/60 hover:bg-amber-50 transition soft-shadow group">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-amber-200/80 mb-2">
+                        <span class="w-6 h-6 rounded-lg bg-amber-600 text-white font-bold text-xs flex items-center justify-center font-mono">05</span>
+                        <span class="text-[9px] font-mono font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">S33 - S40</span>
+                    </div>
+                    <h3 class="text-xs font-bold text-amber-950 font-sans leading-tight">Spring Boot 实战与参数调优</h3>
+                    <p class="text-[9px] text-slate-600 font-sans mt-1.5 leading-relaxed">
+                        • rocksdbjni 单例与优雅停机<br/>
+                        • RESTful 嵌入式 KV 微服务<br/>
+                        • Block Cache 内存黄金配比<br/>
+                        • SRE 4 大红线与全讲大考
+                    </p>
+                </div>
+                <div class="mt-2 pt-2 border-t border-amber-100 font-mono text-[8px] text-amber-800 flex items-center justify-between">
+                    <span>生产实战调优</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] group-hover:translate-x-0.5 transition"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Ecosystem Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-rocks-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-microchip"></i>
+                    </span>
+                    <div>
+                        <span class="text-amber-400 font-bold block text-xs font-sans">现代分布式系统“发动机”：为什么必须深挖 RocksDB？</span>
+                        <span class="text-slate-400 text-[9.5px]">从 Meta、字节跳动到 TiDB(TiKV)、CockroachDB、Kafka Streams、Apache Flink 与 Ceph，RocksDB 承载着全球最核心的百亿级高吞吐状态持久化！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-cyan-400 text-[9px]">40 Slides 体系化进阶</span>
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">理论 + 内核 + Java 实战</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">01</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[2.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <button disabled title="已是第一页" class="p-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </button>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">课程标题与全景导航</span>
+            <a href="2.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="2.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解本讲在第三单元数据基础设施中的战略定位：</span>
+                    “各位同学，欢迎来到第三单元第 7 讲！<br/>
+                    1. **承前启后**：在前几讲中，我们学习了关系型 MySQL（B+Tree 原地更新）、文档数据库 MongoDB、图数据库 Neo4j 以及时序数据库 InfluxDB。今天我们要深入到现代分布式数据系统的**最底层引擎内核——LSM-Tree 存储引擎与 RocksDB**。<br/>
+                    2. **纠正行业误区**：很多初学者容易将 LSM 误读为 LSTM（神经网络），实际上它是 **Log-Structured Merge-Tree（日志结构合并树）**。它是当前大数据与分布式数据库领域使用最广泛的单机持久化引擎。<br/>
+                    3. **全讲五大模块体系**：<br/>
+                    - **Part 01**：从物理磁盘硬件特性切入，搞清楚为什么 B+Tree 随机写会成为瓶颈，引出 LSM 追加写与 RUM 猜想；<br/>
+                    - **Part 02**：深入 RocksDB 内核，解剖 MemTable 跳表、WAL 组提交、SSTable Block 格式与 Ribbon 过滤加速；<br/>
+                    - **Part 03**：攻克 Compaction 归并压缩核心算法，定量推导读写放大，掌握写停顿（Write Stalls）与 WiscKey 键值分离（BlobDB）；<br/>
+                    - **Part 04**：站在分布式总架构师视角，学习 TiDB/TiKV 双引擎、Flink 大状态后端与 ZNS 闪存硬件协同；<br/>
+                    - **Part 05**：通过 Spring Boot + `rocksdbjni` 编写高性能嵌入式微服务，掌握 SRE 生产级参数调优与监控。<br/>
+                    4. **引出下文 Slide 02**：让我们正式启航，进入下一页，全面梳理本讲的核心学习目标与能力矩阵！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '2.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

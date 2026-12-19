@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 14 - 布隆过滤器 (Bloom Filter) 原理、误判率与 Ribbon Filter 创新 (Bloom Filter & Ribbon Filter)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-filter text-rocks-600"></i>
+                <span>Part 02 · RocksDB 核心物理组件与读写全链路追踪</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                布隆过滤器 (Bloom Filter) 原理、误判率与 Ribbon Filter 创新
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Probabilistic Filtering: Bit Array Hashing, False Positive Probability Derivation ($p \approx 1\%$), Full Filter &amp; Ribbon Filter ($30\%$ Space Savings)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Bloom Filter Mathematical Principle & False Positive Rate Derivation -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-calculator text-rocks-600"></i>
+                        布隆过滤器 (Bloom Filter) 数学原理与误判率推导
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Probabilistic Math</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        LSM-Tree 点查需遍历多层 SSTable。布隆过滤器利用 <strong>$m$ 位位数组与 $k$ 个独立哈希函数</strong>，实现<strong>100% 确定不存在、极低概率误判存在（Zero False Negatives）</strong>的读穿透阻断：
+                    </p>
+
+                    <!-- Bit Array Hashing Visual Diagram -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> 位数组多哈希投射模型 ($k=3, m=16$)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Hash Projections</span>
+                        </div>
+
+                        <!-- Bit Array Visual -->
+                        <div class="grid grid-cols-8 gap-1 text-center font-mono text-[8px]">
+                            <div class="p-1 rounded bg-slate-800 text-slate-500 border border-slate-700">0 [0]</div>
+                            <div class="p-1 rounded bg-emerald-900/70 text-emerald-300 font-bold border border-emerald-500">1 [1]</div>
+                            <div class="p-1 rounded bg-slate-800 text-slate-500 border border-slate-700">0 [2]</div>
+                            <div class="p-1 rounded bg-emerald-900/70 text-emerald-300 font-bold border border-emerald-500">1 [3]</div>
+                            <div class="p-1 rounded bg-slate-800 text-slate-500 border border-slate-700">0 [4]</div>
+                            <div class="p-1 rounded bg-slate-800 text-slate-500 border border-slate-700">0 [5]</div>
+                            <div class="p-1 rounded bg-emerald-900/70 text-emerald-300 font-bold border border-emerald-500">1 [6]</div>
+                            <div class="p-1 rounded bg-slate-800 text-slate-500 border border-slate-700">0 [7]</div>
+                        </div>
+
+                        <!-- Core Axioms -->
+                        <div class="text-[7.5px] text-slate-300 flex items-center justify-between pt-0.5">
+                            <span>• 任意对应位为 <code>0</code> $\implies$ <strong>100% 绝对不存在</strong> (跳过磁盘 I/O)</span>
+                            <span class="text-amber-300">• 全部对应位为 <code>1</code> $\implies$ <strong>大概率存在</strong> (允许误判)</span>
+                        </div>
+                    </div>
+
+                    <!-- Mathematical Formula Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 space-y-1">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-square-root-variable mr-1"></i> 误判率 (FPR) 定量推导与最优哈希数 $k$：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Error Bounds</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px] font-sans">
+                            插入 $n$ 个键后，某一位仍为 $0$ 的概率为 $\left(1 - \frac{1}{m}\right)^{kn} \approx e^{-\frac{kn}{m}}$。查询不存在的键时发生<strong>误判（False Positive Rate, $p$）</strong>的概率为：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8.5px] py-0.5">
+                            $$p \approx \left(1 - e^{-\frac{kn}{m}}\right)^k \quad \xrightarrow{\text{Optimal } k} \quad k_{\text{opt}} = \ln 2 \cdot \frac{m}{n} \approx 0.693 \cdot \frac{m}{n}$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-relaxed">
+                            当给定 <strong>$\frac{m}{n} = 10\text{ bits/key}$</strong> 时，最优哈希函数个数 $k \approx 7$，此时理论误判率降至 <strong>$p \approx (0.5)^7 \approx 0.819\% \approx 1\%$</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Bits Per Key vs FPR Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">单 Key 内存开销 ($m/n$)</th>
+                                    <th class="p-1 font-bold text-indigo-700">最优哈希数 ($k$)</th>
+                                    <th class="p-1 font-bold text-rocks-700">理论误判率 ($p$)</th>
+                                    <th class="p-1 font-bold text-emerald-700">磁盘点查过滤比</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">8 bits/key</td>
+                                    <td class="p-1 text-slate-600">k = 6</td>
+                                    <td class="p-1 text-amber-600 font-bold">2.14%</td>
+                                    <td class="p-1 text-emerald-700 font-bold">过滤 97.8% 磁盘读</td>
+                                </tr>
+                                <tr class="bg-rocks-50/50">
+                                    <td class="p-1 font-bold text-rocks-900">10 bits/key (RocksDB 默认)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">k = 7</td>
+                                    <td class="p-1 text-emerald-700 font-bold">0.82% (~1%)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">过滤 99.2% 磁盘读</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">14 bits/key</td>
+                                    <td class="p-1 text-slate-600">k = 10</td>
+                                    <td class="p-1 text-emerald-700 font-bold">0.09% (~0.1%)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">过滤 99.9% 磁盘读</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：仅用 10 bits/key 极微小内存代价，<strong>直接削减 99% 的无效磁盘寻道</strong>！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Full Filter vs Ribbon Filter Architecture Evolution -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-dna text-accent-indigo"></i>
+                        RocksDB 过滤器演进：Full Filter 到 Ribbon Filter
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Filter Evolution</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        随着亿级 Key 膨胀，布隆过滤器本身占据了整个数据库 <strong>10%~20% 的宝贵 RAM</strong>。RocksDB 经历了三代过滤架构演进：
+                    </p>
+
+                    <!-- 3-Generation Filter Evolution Cards -->
+                    <div class="space-y-1 text-[8.5px] font-mono">
+                        
+                        <!-- Gen 1: Block-based Filter -->
+                        <div class="p-1.5 rounded-lg bg-white border border-slate-200 shadow-sm flex items-start gap-2">
+                            <span class="w-5 h-5 rounded bg-slate-700 text-white font-bold flex items-center justify-center shrink-0 text-[8px] mt-0.5">1.0</span>
+                            <div class="flex-1 min-w-0">
+                                <span class="font-bold text-slate-900 font-sans text-[9px]">Block-based Filter (LevelDB 遗留架构 · 已淘汰)</span>
+                                <p class="text-[7.5px] text-slate-500 font-sans mt-0.5 leading-tight">
+                                    按每 2KB Data Block 切分独立微型过滤器。缺点是<strong>碎片严重、CPU 缓存局部性差</strong>，点查需多次解压计算。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Gen 2: Full Filter -->
+                        <div class="p-1.5 rounded-lg bg-white border border-slate-200 shadow-sm flex items-start gap-2">
+                            <span class="w-5 h-5 rounded bg-indigo-600 text-white font-bold flex items-center justify-center shrink-0 text-[8px] mt-0.5">2.0</span>
+                            <div class="flex-1 min-w-0">
+                                <span class="font-bold text-slate-900 font-sans text-[9px]">Full Filter / FastLocalBloom (当前生产标准)</span>
+                                <p class="text-[7.5px] text-slate-500 font-sans mt-0.5 leading-tight">
+                                    整 SSTable 单个连续 Filter。引入 <strong>FastLocalBloom</strong>，将多哈希探测限制在单条 <strong>64 字节 CPU Cache Line</strong> 内，彻底消除多级内存跳转开销。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Gen 3: Ribbon Filter -->
+                        <div class="p-1.5 rounded-lg bg-emerald-50 border border-emerald-200 shadow-sm flex items-start gap-2 ring-1 ring-emerald-400">
+                            <span class="w-5 h-5 rounded bg-emerald-600 text-white font-bold flex items-center justify-center shrink-0 text-[8px] mt-0.5">3.0</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-emerald-950 font-sans text-[9px]">Ribbon Filter (Meta 2021+ 突破性创新 · 默认推荐)</span>
+                                    <span class="text-[7px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">节约 30% 内存</span>
+                                </div>
+                                <p class="text-[7.5px] text-emerald-800 font-sans mt-0.5 leading-tight">
+                                    基于 <strong>Rapid Invertible Boolean Band Operators</strong> 线性方程求解。逼近信息熵理论下界，在<strong>相同误判率下立省 30% 内存</strong>（7 bits/key 达到 Bloom 10 bits/key 效果）！
+                                </p>
+                            </div>
+                        </div>
+
+                    </div>
+
+                    <!-- Ribbon Filter Mathematics Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-wave-square mr-1"></i> Ribbon Filter 物理带状矩阵与信息压缩对比：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Linear System Solving</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1.5 text-center text-[7.5px]">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-rose-300 block">经典 Bloom Filter</strong>
+                                <span class="text-slate-400 mt-0.5 block">独立 Bit 置位，浪费 $30\%\sim40\%$ 空间于置位冲突与空洞</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200">
+                                <strong class="text-emerald-300 block">Ribbon Filter ($\mathbb{F}_2$ 方程)</strong>
+                                <span class="text-slate-300 mt-0.5 block">带状高斯消元紧密求解，空间利用率逼近 $99\%$ 理论极限</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Transition to Write Path Slide 15 & Read Path Slide 16 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-route text-rocks-600 mr-1"></i> 组件解剖完毕，进入全链路实战 (To Slide 15 &amp; 16)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            至此，我们已将 RocksDB 的四大物理底座（WAL、MemTable、SSTable、Ribbon Filter）逐一拆解。<strong>当一条 `Put()` 写入或 `Get()` 读取指令到达时，它们是如何在这些组件间协同穿梭的？</strong> 让我们进入下一页 Slide 15：<strong>写路径全链路追踪！</strong>
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">14</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[35.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="13.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">布隆过滤器原理、误判率与 Ribbon Filter 创新</span>
+            <a href="15.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="13.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="15.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员吃透布隆过滤器数学推导与 Ribbon Filter 空间优化：</span>
+                    “向学员做深度概率数学与工业前沿剖析：<br/>
+                    1. **布隆过滤器在 LSM 中的战略定位**：在 LSM-Tree 中，一个 Key 可能存在于 $L_0 \dots L_n$ 的任何一个 SSTable 中。如果不加过滤，一次点查需要把几十个文件的 Index Block 和 Data Block 依次读入内存，读放大（RA）极其可怕！<br/>
+                    2. **零假阴性（Zero False Negatives，左侧核心）**：<br/>
+                    - 布隆过滤器如果返回‘不存在’，那就 100% 绝对不存在，直接跳过该 SSTable，省下一次昂贵的磁盘读；<br/>
+                    - 如果返回‘存在’，有约 1% 的概率是假阳性（False Positive），需进一步读磁盘验证。<br/>
+                    3. **公式推导与最优 $k$ 选型**：<br/>
+                    - 带领学员推导 $p \approx (1 - e^{-kn/m})^k$。当分配 10 bits/key、哈希数 $k=7$ 时，误判率恰好低至 0.82%（约 1%），这是工业界的黄金配比！<br/>
+                    4. **Ribbon Filter 创新（右侧前沿考点）**：<br/>
+                    - 当数据库有 100 亿个 Key 时，光布隆过滤器就要吃掉 $100\text{亿} \times 10\text{ bits} \approx 12.5\text{ GB}$ 内存！<br/>
+                    - Meta 在 RocksDB 中引入了基于线性方程求解的 **Ribbon Filter**，用 7 bits/key 就能达到 Bloom 10 bits/key 的相同误判率，**直接为生产集群省下 30% 的过滤器内存**！<br/>
+                    5. **引出下文 Slide 15 & 16**：四大物理零件（WAL、MemTable、SSTable、Ribbon Filter）全部掌握完毕！接下来两页，我们将追踪一条写请求和读请求在 RocksDB 内核中的端到端完整流转——下一页 Slide 15：**写路径全链路追踪！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '15.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '13.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

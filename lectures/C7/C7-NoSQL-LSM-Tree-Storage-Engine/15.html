@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 15 - RocksDB 极限写路径全链路 (Write Path Step-by-Step)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-emerald/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-bolt-lightning text-rocks-600"></i>
+                <span>Part 02 · RocksDB 核心物理组件与读写全链路追踪</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                RocksDB 极限写路径全链路 (Write Path Step-by-Step)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Write Pipeline: WriteBatch Assembly, WriteThread Leader/Follower Queue, WAL Serialization, Concurrent MemTable Insert &amp; Pipelined Write
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Front-End Ingestion & Write Pipeline 4 Steps -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-route text-rocks-600"></i>
+                        前台写入内核 4 步流转 (Write Pipeline Anatomy)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Write Pipeline</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当应用层调用 <code>db-&gt;Put()</code> 或 <code>db-&gt;Write()</code> 时，RocksDB 遵循极度精密的<strong>高并发无锁写流水线</strong>：
+                    </p>
+
+                    <!-- 4-Step Write Path Timeline Box -->
+                    <div class="space-y-1.5 font-mono text-[8px]">
+                        
+                        <!-- Step 1: WriteBatch Assembly -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2">
+                            <span class="w-5 h-5 rounded bg-indigo-600 text-white font-bold flex items-center justify-center shrink-0 text-[8.5px] mt-0.5">01</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-900 font-sans text-[9px]">WriteBatch 封装与序列化 (Batch Assembly)</span>
+                                    <span class="text-[7px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-mono">Client API</span>
+                                </div>
+                                <p class="text-[7.5px] text-slate-500 font-sans mt-0.5 leading-tight">
+                                    单条 <code>Put/Delete</code> 自动打包为 <code>WriteBatch</code> 二进制缓冲，头部包含 8 字节 <code>SequenceNumber</code>（初始占位）和 4 字节 <code>Count</code>，内部顺序排列各 KV 记录帧。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Step 2: WriteThread Leader Election -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2">
+                            <span class="w-5 h-5 rounded bg-rocks-600 text-white font-bold flex items-center justify-center shrink-0 text-[8.5px] mt-0.5">02</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-900 font-sans text-[9px]">WriteThread 组提交入队 (Group Commit Election)</span>
+                                    <span class="text-[7px] bg-rocks-100 text-rocks-800 px-1 py-0.2 rounded font-mono">Leader / Follower</span>
+                                </div>
+                                <p class="text-[7.5px] text-slate-500 font-sans mt-0.5 leading-tight">
+                                    写入线程入队 <code>WriteThread</code> 无锁链表。首个线程成为 <strong>Leader</strong>，后续并发线程成为 <strong>Follower</strong> 并挂起休眠；Leader 一次性将队列中数十个批次聚合成超大写入组。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Step 3: WAL Logging -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2">
+                            <span class="w-5 h-5 rounded bg-cyan-600 text-white font-bold flex items-center justify-center shrink-0 text-[8.5px] mt-0.5">03</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-900 font-sans text-[9px]">递增 SeqNum 与顺序追加 WAL (Write-Ahead Log)</span>
+                                    <span class="text-[7px] bg-cyan-100 text-cyan-800 px-1 py-0.2 rounded font-mono">Disk IOPS 合并</span>
+                                </div>
+                                <p class="text-[7.5px] text-slate-500 font-sans mt-0.5 leading-tight">
+                                    Leader 原子分配递增的全局 <code>SeqNum</code>，将聚合批次一次性调用 <code>write()</code> 写入 WAL 文件。若 <code>sync=true</code> 则由 Leader <strong>仅执行 1 次 `fsync()`</strong> 保证整批数据落盘。
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Step 4: MemTable Insertion -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2">
+                            <span class="w-5 h-5 rounded bg-emerald-600 text-white font-bold flex items-center justify-center shrink-0 text-[8.5px] mt-0.5">04</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-900 font-sans text-[9px]">并发写入 MemTable 跳表与唤醒 (MemTable Insert)</span>
+                                    <span class="text-[7px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-mono">Lock-Free Mem</span>
+                                </div>
+                                <p class="text-[7.5px] text-slate-500 font-sans mt-0.5 leading-tight">
+                                    开启 <code>allow_concurrent_memtable_write</code> 时，Leader 唤醒 Followers，各线程<strong>并发向 SkipList 插入自身记录</strong>；全部写入完毕后 Leader 解除写锁并响应客户端！
+                                </p>
+                            </div>
+                        </div>
+
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：组提交消减 90% 系统调用，内存无锁跳表并发插入释放数十核 CPU 算力！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Pipelined Write, Latency Breakdown & Memory Freezing Trigger -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-layer-group text-accent-indigo"></i>
+                        流水线并发写入 (Pipelined Write) 与时延微秒剖析
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Pipelined Engine</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为防止磁盘 I/O 阻塞内存写入，RocksDB 演进出 <strong>Pipelined Write 流水线并发</strong> 架构：
+                    </p>
+
+                    <!-- Pipelined Write vs Traditional Write Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-code-branch mr-1"></i> Pipelined Write 两阶段流水线重叠：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Overlap CPU &amp; Disk</span>
+                        </div>
+
+                        <!-- Pipeline Visual Schema -->
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span class="font-bold text-indigo-300">Phase 1: WAL 写入阶段</span>
+                                <span class="text-slate-400">专用 WAL-Leader 处理 Batch $N+1$ 刷盘 (I/O Bound)</span>
+                            </div>
+                            <div class="p-1 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200 flex items-center justify-between">
+                                <span class="font-bold text-emerald-300">Phase 2: MemTable 插入阶段</span>
+                                <span class="text-emerald-400 font-bold">并发线程同时写入 Batch $N$ 进跳表 (CPU Bound)</span>
+                            </div>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight pt-0.5">
+                            • <strong>收益</strong>：将 CPU 密集型（跳表指针调整）与 I/O 密集型（WAL 刷盘）完全重叠（Overlap），写吞吐提升 <strong>30%~50%</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Microsecond Latency Breakdown Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">写入路径物理子步骤</th>
+                                    <th class="p-1 font-bold text-indigo-700">典型耗时 (NVMe)</th>
+                                    <th class="p-1 font-bold text-rocks-700">性能瓶颈与开销归因</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">WriteBatch 序列化</td>
+                                    <td class="p-1 text-emerald-700 font-bold">~ 0.05 $\mu\text{s}$</td>
+                                    <td class="p-1 text-slate-600 font-sans">纯内存字节拷贝 (零系统调用)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">WriteThread 排队与聚合</td>
+                                    <td class="p-1 text-emerald-700 font-bold">~ 0.10 $\mu\text{s}$</td>
+                                    <td class="p-1 text-slate-600 font-sans">无锁 CAS 链表操作</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">WAL 追加 (OS PageCache)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">~ 0.80 $\mu\text{s}$</td>
+                                    <td class="p-1 text-slate-600 font-sans"><code>write()</code> 系统调用上下文切换</td>
+                                </tr>
+                                <tr class="bg-rocks-50/50">
+                                    <td class="p-1 font-bold text-rocks-900">WAL 强制 <code>fsync()</code> (若开启)</td>
+                                    <td class="p-1 text-rose-600 font-bold">~ 15.0 ~ 50.0 $\mu\text{s}$</td>
+                                    <td class="p-1 text-rose-700 font-sans font-bold">NVMe 物理闪存持久化 (主要耗时)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">MemTable 并发插入</td>
+                                    <td class="p-1 text-emerald-700 font-bold">~ 0.30 $\mu\text{s}$</td>
+                                    <td class="p-1 text-slate-600 font-sans">多核 SkipList 节点指针原子调整</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Read Path Slide 16 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 写入完成，接下来如何读取？(To Slide 16)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            写路径通过追加写实现了亚微秒级的极致吞吐。<strong>但当一条 `Get()` 点查或 `Seek()` 范围扫描请求到来时，数据可能散落在 MemTable、Immutable 或不同层级的 SSTable 中，RocksDB 是如何逐层穿透定位的？</strong> 让我们进入下一页 Slide 16：<strong>读路径全链路追踪！</strong>
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">15</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[37.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="14.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">RocksDB 极限写路径全链路 (Step-by-Step)</span>
+            <a href="16.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="14.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="16.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员吃透 RocksDB 极限写路径的端到端内核执行时序：</span>
+                    “向学员做深度写路径与并发性能剖析：<br/>
+                    1. **写路径核心 4 步流转（左侧核心）**：<br/>
+                    - **Step 1 (WriteBatch)**：单条 `Put/Delete` 会首先封装为批次二进制，包含 Header、Count 和 Sequence Number；<br/>
+                    - **Step 2 (Group Commit)**：并发线程进入 `WriteThread` 队列，通过无锁 CAS 选举出 Leader，Leader 将几十个 Follower 的批次打包成一个大 Batch；<br/>
+                    - **Step 3 (WAL)**：Leader 统一调用一次 `write()` 追加到 WAL 文件。如果开启 `sync=true`，整批并发请求只需要做 **1 次物理 `fsync()`**，这是突破磁盘 IOPS 限制的精髓；<br/>
+                    - **Step 4 (MemTable)**：Leader 唤醒 Followers，各线程利用无锁跳表并发插入内存，耗时极短。<br/>
+                    2. **Pipelined Write 流水线创新（右侧重点）**：<br/>
+                    - 在传统模式下，Leader 既要做 WAL 写入又要做 MemTable 插入。RocksDB 演进出 Pipelined Write，把 WAL 刷盘（I/O 密集）与跳表插入（CPU 密集）拆分成重叠流水线，写吞吐再提升 30%~50%！<br/>
+                    3. **耗时微秒级分布**：<br/>
+                    - 带领学员看下方的延迟表：如果不开启 WAL `fsync`，整条写路径耗时在 **1 微秒以内**；即使开启 `fsync`，平摊到批次内每个请求的延迟也仅有数微秒！<br/>
+                    4. **引出下文 Slide 16**：写路径讲透了，数据已经成功沉淀在内存与磁盘中。那么当一条 `Get()` 读取指令到达时，**RocksDB 是如何逐层穿透 MemTable、Block Cache、Bloom Filter 和各级 SSTable 的？** 让我们进入下一页 Slide 16：**读路径全链路追踪！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '16.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '14.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

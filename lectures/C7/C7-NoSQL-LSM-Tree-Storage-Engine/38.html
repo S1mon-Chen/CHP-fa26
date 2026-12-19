@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 38 - 存储引擎终极选型对比：B+Tree vs. LSM-Tree vs. Bw-Tree (Ultimate Storage Engine Comparison)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-scale-balanced text-rocks-600"></i>
+                <span>Part 05 · Spring Boot 生产级实战、参数调优与监控</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                存储引擎终极选型对比：B+Tree vs. LSM-Tree vs. Bw-Tree
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Ultimate Engine Comparison: B+Tree, LSM-Tree (RocksDB) &amp; Latch-Free Bw-Tree Architectural Trade-offs Matrix (To Slide 39)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Comprehensive Architecture Comparison Matrix -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-table-cells text-rocks-600"></i>
+                        三大主流存储引擎核心架构指标多维度大对决
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Engine Matrix</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在现代服务端高并发存储选型中，B+Tree、LSM-Tree 与无锁 Bw-Tree 各自统治着特定的业务场景：
+                    </p>
+
+                    <!-- Comprehensive Comparison Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">架构维度</th>
+                                    <th class="p-1 font-bold text-blue-700">B+Tree (InnoDB)</th>
+                                    <th class="p-1 font-bold text-rocks-700">LSM-Tree (RocksDB)</th>
+                                    <th class="p-1 font-bold text-purple-700">Bw-Tree (Lock-Free)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">核心设计哲学</td>
+                                    <td class="p-1 text-slate-600 font-sans">原地修改 (In-Place)</td>
+                                    <td class="p-1 text-slate-600 font-sans">异地追加 (Append-Only)</td>
+                                    <td class="p-1 text-slate-600 font-sans">映射表 + 内存 Delta</td>
+                                </tr>
+                                <tr class="bg-rocks-50/40">
+                                    <td class="p-1 font-bold text-slate-800">写入吞吐能力</td>
+                                    <td class="p-1 text-rose-600 font-sans">低 (受限于随机写页分裂)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">极高 (顺序写 WAL + 跳表)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">高 (无锁化内存映射)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">点查延迟 (Point Get)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">极低 ($\mathcal{O}(\log_B N)$ 极稳定)</td>
+                                    <td class="p-1 text-amber-700 font-sans">较低 (需 Filter + 多层穿透)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">低 (硬件映射极速)</td>
+                                </tr>
+                                <tr class="bg-rocks-50/40">
+                                    <td class="p-1 font-bold text-slate-800">写放大因子 (WA)</td>
+                                    <td class="p-1 text-rose-600 font-sans">高 ($30\times \sim 600\times$)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">中低 ($10\times \sim 25\times$)</td>
+                                    <td class="p-1 text-indigo-700 font-sans">中等 ($15\times \sim 30\times$)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">并发控制机制</td>
+                                    <td class="p-1 text-slate-600 font-sans">悲观锁 (Latch / Mutex)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">无锁读 (Lock-Free Read)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">无锁指针 (CAS 映射)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Architectural Trade-off Summary Box -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>选型铁律</strong>：强事务关系型 OLTP 选 B+Tree；高并发海量 Key-Value、NewSQL、流状态选 LSM-Tree (RocksDB)！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Bw-Tree Insights & Transition to Slide 39 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-indigo"></i>
+                        无锁 Bw-Tree 架构揭秘与课程总复盘引导 (To Slide 39)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Bw-Tree &amp; Epilogue</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        作为 Microsoft 提出的划时代无锁 B+Tree 变体，<strong>Bw-Tree（Latch-Free B-Tree）</strong> 试图结合 B+Tree 的读优势与 LSM 的无锁写：
+                    </p>
+
+                    <!-- Bw-Tree Mechanics Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8px] text-slate-300 space-y-1.5">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> Bw-Tree 核心无锁物理设计原理：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight space-y-1">
+                            • <strong>逻辑映射表（Mapping Table）</strong>：物理节点地址通过一个内存指针数组进行间接映射，修改时通过 CAS 原子替换映射表项，实现完全的无锁修改（Latch-Free）。<br/>
+                            • <strong>增量修改链（Delta Chaining）</strong>：写入不直接修改物理页，而是挂接一个 Delta 记录链表，定期触发节点整合（Consolidation）。
+                        </p>
+                    </div>
+
+                    <!-- Comparison Takeaway -->
+                    <div class="p-2.5 rounded-xl bg-white border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-flag-checkered text-indigo-600"></i> 为什么 RocksDB 成为工业界事实上的统治者？
+                            </span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            虽然 Bw-Tree 理论极其优雅，但其复杂的软件工程实现与内存管理开销使其在工业落地中面临巨大挑战。相比之下，RocksDB 凭借其历经数万台生产集群检验的稳定性、完美的硬件适配与丰富的生态集成，稳坐云原生分布式存储的头把交椅！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 39 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 全景知识图谱复盘 (To Slide 39)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            存储引擎选型对比完毕。<strong>让我们将整个专栏的 40 页核心知识图谱、五大核心模块与工程公理进行一次深度的系统化复盘！</strong> 让我们进入下一页 Slide 39！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">38</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[95.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="37.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">存储引擎终极选型对比：B+Tree vs LSM vs Bw-Tree</span>
+            <a href="39.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="37.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="39.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员站在总体架构高度对比 B+Tree、LSM-Tree 与无锁 Bw-Tree 的设计优劣：</span>
+                    “向学员做最终选型总结：<br/>
+                    1. **四大维度的终极决战（左侧矩阵）**：<br/>
+                    - **B+Tree**：原地修改的典范。读性能极低且稳定，但在高并发写入下会因为页分裂和 16KB 脏页刷盘触发写放大灾难；<br/>
+                    - **LSM-Tree (RocksDB)**：追加写的王者。牺牲了一点点点查延迟，换取了数十倍甚至上百倍的写入吞吐，并通过分层压实和布隆过滤完美平衡了读写空间；<br/>
+                    - **Bw-Tree**：学术界试图结合两者的产物（无锁 B+Tree），利用逻辑映射表和 Delta 链实现无锁化，但工程实现极其复杂。<br/>
+                    2. **引出下文 Slide 39**：选型对决完毕。接下来，让我们进入全讲的倒数第二页 Slide 39——**全景知识图谱深度复盘**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '39.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '37.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

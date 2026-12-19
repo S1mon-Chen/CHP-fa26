@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 28 - 分布式数据库核心底座：TiDB / TiKV 架构中的 Raft + RocksDB 双引擎协同</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid id fa-server text-rocks-600"></i>
+                <span>Part 04 · 高级特性、事务并发与生态工业级落地</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分布式数据库核心底座：TiDB / TiKV 架构中的 Raft + RocksDB 双引擎协同
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                TiKV Distributed Engine Architecture: Physical Dual-RocksDB (RaftDB vs. KvDB), Multi-Raft Region Sharding &amp; Consensus Decoupling
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: TiKV Dual RocksDB Architecture & Region Sharding -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cubes-stacked text-rocks-600"></i>
+                        TiKV 节点内部物理“双 RocksDB”架构设计
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Dual-RocksDB</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在开源分布式 NewSQL 数据库 TiDB 中，每一个 TiKV 存储节点内部均精心运行着<strong>两个独立的 RocksDB 实例</strong>，将分布式共识日志与实际业务键值存储彻底解耦：
+                    </p>
+
+                    <!-- Dual RocksDB Topology Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-network-wired mr-1"></i> TiKV 物理双引擎分工拓扑：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">RaftDB vs KvDB</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-indigo-950/70 border border-indigo-700 text-indigo-200 space-y-0.5">
+                                <strong class="text-indigo-300 font-mono block"><i class="fa-solid fa-scroll mr-1"></i> 1. RaftDB (共识日志引擎)</strong>
+                                <p class="text-[7.5px] text-slate-300 leading-tight">
+                                    专职存放 Raft 复制协议的日志条目。特点是<strong>纯追加、生命周期短、伴随 Region 领导权转移和日志 Compact 频繁回收</strong>，避免污染业务数据空间。
+                                </p>
+                            </div>
+                            <div class="p-1.5 rounded bg-emerald-950/70 border border-emerald-700 text-emerald-200 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block"><i class="fa-solid fa-database mr-1"></i> 2. KvDB (业务与事务引擎)</strong>
+                                <p class="text-[7.5px] text-slate-300 leading-tight">
+                                    存放真实的业务数据和 MVCC 版本记录。内部划分了 <code>default</code>、<code>write</code> 与 <code>lock</code> 三大列族，承载复杂的分布式事务。
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Multi-Raft Region Sharding Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-emerald-700 flex items-center gap-1">
+                                <i class="fa-solid fa-map-location-dot text-emerald-600"></i> Multi-Raft Region 动态分片与数据切分
+                            </span>
+                            <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">Range Sharding</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>Region 切分</strong>：TiKV 将整张表按 Key 范围（Range）切分为默认 96MB 的小分片称为 <strong>Region</strong>。<br/>
+                            • <strong>Multi-Raft 共识</strong>：每个 Region 独立运行一个 Raft 副本组。单台机器上的 RocksDB 实际上存储了成千上万个 Region 的数据，通过统一的 Key 前缀编码完美隔离！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：将 Raft 共识日志写入与 MVCC 业务存储物理隔离，彻底消除了不同并发流之间的 I/O 冲突！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Why Distributed Databases Choose RocksDB -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-star text-accent-indigo"></i>
+                        为什么现代分布式 NewSQL 数据库普遍将 RocksDB 作为底层标配？
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Engine Dominance</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在分布式共识架构（如 Raft / Paxos）中，底层单机存储引擎必须满足极其苛刻的工业级指标：
+                    </p>
+
+                    <!-- 4 Architectural Advantages Grid -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Advantage 1 -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                                <span class="flex items-center gap-1 text-indigo-700">
+                                    <i class="fa-solid fa-bolt"></i> 1. 压榨 NVMe 硬件极限的写入吞吐
+                                </span>
+                                <span class="text-[7.5px] bg-indigo-50 text-indigo-700 px-1 py-0.2 rounded font-sans">高并发写</span>
+                            </div>
+                            <p class="text-[7.5px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                分布式共识每写一笔数据都要经过多节点网络和本地 WAL 刷盘。RocksDB 的无锁跳表与组提交（Group Commit）能将硬件 IOPS 压榨到极致。
+                            </p>
+                        </div>
+
+                        <!-- Advantage 2 -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-1">
+                                <span class="flex items-center gap-1 text-emerald-700">
+                                    <i class="fa-solid fa-box-archive"></i> 2. 原生支持快照读 (Snapshot) 与 MVCC
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-50 text-emerald-700 px-1 py-0.2 rounded font-sans">分布式事务</span>
+                            </div>
+                            <p class="text-[7.5px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                分布式事务（如 Percolator 模型）高度依赖底层存储提供可靠的单机 MVCC 快照读和历史版本保留，RocksDB 的 InternalKey 编码完美契合。
+                            </p>
+                        </div>
+
+                        <!-- Advantage 3 -->
+                        <div class="p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-1">
+                                <span class="flex items-center gap-1 text-purple-700">
+                                    <i class="fa-solid fa-puzzle-piece"></i> 3. 丰富的可插拔参数调优与可嵌入性
+                                </span>
+                                <span class="text-[7.5px] bg-purple-50 text-purple-700 px-1 py-0.2 rounded font-sans">可嵌入 C++</span>
+                            </div>
+                            <p class="text-[7.5px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                作为 C++ 嵌入式类库，开发者可以自由定制 Block Cache 配额、Compaction 线程池与限流策略，无缝嵌入 TiKV、CockroachDB 等守护进程。
+                            </p>
+                        </div>
+
+                    </div>
+
+                    <!-- Transition to Slide 29 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 流式计算引擎底座 (To Slide 29)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            单机存储与分布式共识协同解决了 NewSQL 的底座。<strong>在流处理大数据领域（如 Apache Flink），当海量流式状态突破单机内存限制时，它是如何利用 RocksDB 实现超大状态后端与增量 Checkpoint 的？</strong> 让我们进入下一页 Slide 29！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">28</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[70.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="27.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分布式数据库底座：TiDB/TiKV 双引擎协同</span>
+            <a href="29.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="27.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="29.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解现代分布式 NewSQL（如 TiDB/TiKV）如何利用物理双引擎支撑分布式共识：</span>
+                    “向学员做深度分布式架构与双引擎解构：<br/>
+                    1. **TiKV 的物理双 RocksDB 设计（左侧）**：<br/>
+                    - 在分布式 NewSQL 中，节点既要运行 Raft 共识协议记录日志，又要存储实际的业务 KV 数据；<br/>
+                    - 如果把它们混在同一个 RocksDB 实例里，Raft 日志的高频追加和快速压缩回收会与业务 MVCC 数据的 Compaction 产生严重的 I/O 冲突；<br/>
+                    - 因此，TiKV 巧妙地在一个节点内运行了两个独立的 RocksDB：**RaftDB（专存 Raft 日志）** 与 **KvDB（专存业务 KV 数据，内含 default、write、lock 三个列族）**。<br/>
+                    2. **为什么现代分布式数据库都选 RocksDB？（右侧核心）**：<br/>
+                    - 极致的无锁并发写入吞吐，完美配合 NVMe 硬件；<br/>
+                    - 原生支持 MVCC 快照读，直接支撑了分布式事务（如 Percolator 模型）；<br/>
+                    - 优秀的可嵌入性与丰富的调优参数。<br/>
+                    3. **引出下文 Slide 29**：分布式 NewSQL 讲完了，在大数据流计算领域（如 Apache Flink），当状态数据突破单机内存时，它是如何利用 RocksDB 实现超大状态后端与增量 Checkpoint 的？让我们进入下一页 Slide 29！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '29.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '27.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

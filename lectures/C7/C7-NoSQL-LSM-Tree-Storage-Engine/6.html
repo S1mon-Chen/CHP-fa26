@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 06 - RUM 猜想与三大约束权衡：写放大、读放大与空间放大 (RUM Conjecture &amp; Amplification Trade-offs)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-scale-balanced text-rocks-600"></i>
+                <span>Part 01 · 存储引擎物理基石与 LSM 理论溯源</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                RUM 猜想与三大约束权衡：写放大、读放大与空间放大
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                The RUM Conjecture: Quantifying Read Amplification (RA), Write Amplification (WA), Space Amplification (SA) &amp; Storage Impossible Trinity
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: RUM Conjecture & 3 Amplification Metrics -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-shapes text-accent-purple"></i>
+                        RUM 猜想 (The RUM Conjecture) 与三大约束定义
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-700 font-mono text-[10px] font-bold">Harvard 2016</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        哈佛大学 Manos Athanassoulis 等人在 2016 年提出著名的 <strong>RUM 猜想</strong>，指出任何存储数据结构在<strong>读（Read）、写/更新（Update）与内存/空间（Memory/Space）</strong>之间存在不可逾越的物理权衡三角：
+                    </p>
+
+                    <!-- 3 Amplification Definitions -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Metric 1: Write Amplification -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-pen-nib text-rose-600"></i>
+                                    1. 写放大 (WA, Write Amplification)
+                                </span>
+                                <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-sans">写开销 / 介质磨损</span>
+                            </div>
+                            <div class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                $$\text{WA} = \frac{\text{Bytes}_{\text{Written to Storage}}}{\text{Bytes}_{\text{Written by Application}}} \ge 1.0$$
+                                <span class="text-slate-500 block text-[7.5px]">
+                                    物理写入介质的实际数据量与业务请求写入数据量的比值。WA 越大，写入吞吐越低，SSD 颗粒磨损越快。
+                                </span>
+                            </div>
+                        </div>
+
+                        <!-- Metric 2: Read Amplification -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-glasses text-cyan-600"></i>
+                                    2. 读放大 (RA, Read Amplification)
+                                </span>
+                                <span class="text-[7.5px] bg-cyan-100 text-cyan-800 px-1 py-0.2 rounded font-sans">读开销 / I/O 延迟</span>
+                            </div>
+                            <div class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                $$\text{RA} = \frac{\text{Bytes}_{\text{Read from Storage}}}{\text{Bytes}_{\text{Requested by Application}}} \ge 1.0$$
+                                <span class="text-slate-500 block text-[7.5px]">
+                                    单次查询实际从存储介质读取的数据量与应用层所需数据的比值。RA 越大，点查与范围扫描的 P99 延迟越高。
+                                </span>
+                            </div>
+                        </div>
+
+                        <!-- Metric 3: Space Amplification -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-hard-drive text-amber-600"></i>
+                                    3. 空间放大 (SA, Space Amplification)
+                                </span>
+                                <span class="text-[7.5px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-sans">存储开销 / 历史冗余</span>
+                            </div>
+                            <div class="text-[8px] text-slate-600 font-sans mt-1 leading-relaxed">
+                                $$\text{SA} = \frac{\text{Disk Space Allocated}}{\text{Logical Valid Data Size}} \ge 1.0$$
+                                <span class="text-slate-500 block text-[7.5px]">
+                                    数据库实际占用的物理磁盘大小与逻辑有效数据大小的比值。未清理的旧版本与墓碑标记会导致 SA 膨胀。
+                                </span>
+                            </div>
+                        </div>
+
+                    </div>
+
+                    <!-- Takeaway Note -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-exclamation text-accent-purple text-xs shrink-0"></i>
+                        <span><strong>RUM 核心公理</strong>：在固定硬件预算下，<strong>试图同时优化读、写、空间三者的存储引擎在物理上是不存在的！</strong></span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: B+Tree vs LSM-Tree in RUM Space & Quantitative Trade-offs -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-rocks-600"></i>
+                        主流存储结构在 RUM 三维空间中的定位与定量分析
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">RUM Space</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        不同存储引擎在 RUM 三维设计空间中做出了不同的<strong>物理倾斜与优化选择</strong>：
+                    </p>
+
+                    <!-- Quantitative Comparison Table in RUM Space -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">引擎数据结构</th>
+                                    <th class="p-1 font-bold text-cyan-700">读放大 (RA)</th>
+                                    <th class="p-1 font-bold text-rose-700">写放大 (WA)</th>
+                                    <th class="p-1 font-bold text-amber-700">空间放大 (SA)</th>
+                                    <th class="p-1 font-bold text-slate-700">设计倾斜</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">B+Tree (InnoDB)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$\mathcal{O}(\log_B N) \approx 1\sim3$ (极优)</td>
+                                    <td class="p-1 text-rose-600 font-bold">$30\times \sim 600\times$ (极劣)</td>
+                                    <td class="p-1 text-amber-700 font-bold">$\sim 1.33\times$ (页空洞)</td>
+                                    <td class="p-1 text-slate-600 font-sans">优化 R (读优先)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">LSM-Tree (RocksDB)</td>
+                                    <td class="p-1 text-amber-700 font-bold">$\mathcal{O}(L) \approx 10\sim30$ (需过滤加速)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">前台 $1.0$ (后台 $\sim 10\times$)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$\sim 1.11\times$ (紧凑有序)</td>
+                                    <td class="p-1 text-slate-600 font-sans">优化 U (写优先)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">Hash Index / Log</td>
+                                    <td class="p-1 text-rose-600 font-bold">不支持范围查 (Point $\mathcal{O}(1)$)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$\approx 1.0$ (纯追加)</td>
+                                    <td class="p-1 text-rose-600 font-bold">较高 (历史版本全堆积)</td>
+                                    <td class="p-1 text-slate-600 font-sans">极致 U / 牺牲 M</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Mathematical Formula Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[9px] text-slate-300 border border-slate-800 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-accent-purple"></div>
+                        <div class="text-purple-400 font-bold mb-0.5 flex items-center justify-between">
+                            <span><i class="fa-solid fa-calculator mr-1"></i> RUM 猜想权衡守恒准则：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">RUM Trade-off</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px]">
+                            $$\mathcal{F}(\text{RA}, \text{WA}, \text{SA}) = \text{Constant}_{\text{Hardware}}$$
+                            <span class="text-slate-400 block mt-0.5 text-[7.5px]">
+                                要想降低 LSM-Tree 的读放大（RA），就必须通过更频繁的后台 Compaction 整理数据，这会立刻拉高写放大（WA）！
+                            </span>
+                        </p>
+                    </div>
+
+                    <!-- Strategic Takeaway -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-lightbulb text-rocks-600 mr-1"></i> 架构破局引言 (To Slide 07)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            既然 LSM-Tree 是为了在 RUM 空间中将<strong>写放大（WA）压缩到极致</strong>而生的，那么在经典的学术理论中，<strong>LSM-Tree 是如何通过内存 $C_0$ 树与磁盘 $C_1 \dots C_k$ 树的分层结构来实现这种优雅平摊的？</strong> 让我们进入下一页 Slide 07！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">06</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[15.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="5.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">RUM 猜想与三大约束权衡</span>
+            <a href="7.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="5.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="7.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员用 RUM 猜想统领所有存储引擎的选型与权衡：</span>
+                    “向学员做深度理论与学术溯源剖析：<br/>
+                    1. **引出 RUM 猜想的历史意义**：在分布式系统中有 CAP 定理，而在单机存储引擎领域，哈佛大学学者在 2016 年提出了著名的 **RUM 猜想（Read, Update, Memory/Space）**。它告诉我们，存储引擎本质上就是在读放大（RA）、写放大（WA）和空间放大（SA）之间做权衡的艺术！<br/>
+                    2. **三大放大的直观含义**：<br/>
+                    - **写放大 (WA)**：你写 50 字节，磁盘实际写了 32KB，WA 就是 640 倍。WA 越低，写入越快，SSD 寿命越长；<br/>
+                    - **读放大 (RA)**：你查 1 条记录，磁盘读了 10 个文件 40KB，RA 就是数百倍；<br/>
+                    - **空间放大 (SA)**：逻辑数据只有 10GB，磁盘占了 30GB（因为存了大量未清理的历史版本和墓碑），SA 就是 3 倍。<br/>
+                    3. **B+Tree vs LSM-Tree 在 RUM 空间的定位**：<br/>
+                    - **B+Tree**：为了优化读（RA 极低），付出了巨大的写放大（WA 高达几百倍）；<br/>
+                    - **LSM-Tree**：为了优化写（前台 WA 为 1.0），牺牲了单点读性能（RA 较高，需借助 Bloom Filter 缓解），并依靠后台归并控制空间放大（SA）；<br/>
+                    4. **引出下文 Slide 07**：既然 LSM-Tree 是写优先的产物，那么经典的 LSM 论文是如何用分层内存树（$C_0$）与磁盘树（$C_1 \dots C_k$）在数学上完成这种平摊与归并的？下一页 Slide 07，我们将重温经典 LSM-Tree 的分层演进！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '7.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '5.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

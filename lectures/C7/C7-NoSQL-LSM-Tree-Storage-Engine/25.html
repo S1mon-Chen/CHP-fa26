@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 25 - 多版本并发控制 (MVCC) 与 Snapshot 快照读取机制 (MVCC &amp; Snapshot Mechanics)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-clock-rotate-left text-rocks-600"></i>
+                <span>Part 04 · 高级特性、事务并发与生态工业级落地 (Part 04 开篇)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                多版本并发控制 (MVCC) 与 Snapshot 快照读取机制
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                MVCC Architecture, Global SequenceNumber Allocation, InternalKey Encoding &amp; Non-Blocking Snapshot Isolation Reads
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Global Sequence Number & InternalKey Encoding -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-barcode text-rocks-600"></i>
+                        全局序列号 (SeqNum) 与 InternalKey 物理编码
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">InternalKey MVCC</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        由于 LSM-Tree 采用追加写（Out-of-Place），同一 Key 存在多个历史版本。RocksDB 通过<strong>全局严格递增序列号（Sequence Number, 56-bit）</strong>在物理上赋予每条记录唯一时间戳：
+                    </p>
+
+                    <!-- InternalKey Binary Encoding Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> RocksDB 内部 InternalKey 物理字节编码格局：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">UserKey + Seq + Type</span>
+                        </div>
+
+                        <!-- 3 Grid Layout -->
+                        <div class="grid grid-cols-3 gap-1 text-center text-[7.5px]">
+                            <div class="p-1 rounded bg-indigo-950/70 border border-indigo-700 text-indigo-300">
+                                <strong>User Key (N Bytes)</strong>
+                                <span class="text-[6.5px] text-slate-400 block mt-0.5">业务层实际 Key 文本</span>
+                            </div>
+                            <div class="p-1 rounded bg-cyan-950/70 border border-cyan-700 text-cyan-300">
+                                <strong>Sequence Number (7 Bytes)</strong>
+                                <span class="text-[6.5px] text-slate-400 block mt-0.5">全局单调递增事务版本号</span>
+                            </div>
+                            <div class="p-1 rounded bg-rose-950/70 border border-rose-700 text-rose-300">
+                                <strong>Value Type (1 Byte)</strong>
+                                <span class="text-[6.5px] text-slate-400 block mt-0.5"><code>kTypeValue</code> 或 <code>kTypeDeletion</code></span>
+                            </div>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>排序铁律</strong>：同一个 User Key 在磁盘上按 <strong>Sequence Number 降序排列（新版本排在旧版本前面）</strong>。这样点查或迭代时，扫描器永远最先遇到最新版本的记录！
+                        </p>
+                    </div>
+
+                    <!-- Sequence Allocation Engine Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-emerald-700 flex items-center gap-1">
+                                <i class="fa-solid fa-bolt text-emerald-600"></i> 极速全局原子序号分配器 (Sequence Allocator)
+                            </span>
+                            <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">CAS Atomic</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>无锁 CAS 分配</strong>：写流水线中的 Leader 线程通过 CPU 原生原子指令 <code>std::atomic::fetch_add()</code> 瞬间申请一组连续的 SeqNum。<br/>
+                            • <strong>性能优势</strong>：彻底避免了传统关系型数据库事务获取全局锁或分布式锁的巨大开销！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：将时间轴降维编码进 InternalKey 尾部，使多版本并发控制完全转化为有序键区间检索！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Non-Blocking Snapshot Isolation Reads & Implementation -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-camera-retro text-accent-indigo"></i>
+                        非阻塞快照隔离读 (Snapshot Isolation) 与实现
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Snapshot Engine</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        客户端通过调用 <code>db-&gt;GetSnapshot()</code> 可在特定时间点捕获数据库只读一致性视图，完全不阻塞后续并发写入：
+                    </p>
+
+                    <!-- Snapshot Filtering Rule Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-filter mr-1"></i> 快照可见性判定准则 (Snapshot Visibility Rule)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Visibility Filtering</span>
+                        </div>
+
+                        <div class="p-1.5 rounded bg-slate-800 border border-slate-700 text-[8px] font-sans text-slate-300 space-y-1">
+                            <p>设当前快照捕获时的全局序列号为 <code>Snapshot_Seq = 100</code>。当迭代器在磁盘或内存中扫描某记录时：</p>
+                            <div class="p-1 rounded bg-slate-900 border border-slate-800 font-mono text-[7.5px] space-y-0.5">
+                                <div class="text-emerald-300">① 若记录的 $\text{Seq} \le 100$：<strong>该版本对当前快照完全可见</strong>（直接返回）。</div>
+                                <div class="text-rose-300">② 若记录的 $\text{Seq} > 100$：<strong>该版本属于‘未来’事务</strong>，对该快照不可见（迭代器自动跳过，继续向下寻找 $\le 100$ 的最旧合规版本）。</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Zero-Lock Non-Blocking Read Advantage Box -->
+                    <div class="p-2 rounded-xl bg-white border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-shield text-indigo-600"></i> 零锁非阻塞并发读 (Zero-Lock Non-Blocking Reads)
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">No Read Locks</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>读不阻塞写，写不阻塞读</strong>：快照读不需要对任何数据页加共享读锁（Shared Lock），因为历史不可变 SSTable 文件和版本指针天生只读。<br/>
+                            • <strong>生命周期管理</strong>：客户端持有 Snapshot 期间，Compaction 线程虽然会清理过期的旧版本，但<strong>确保所有被活跃 Snapshot 引用的最小 SeqNum 对应文件暂不被物理物理销毁</strong>，防止读到已经被删除的物理块！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 26 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 深入事务并发模型 (To Slide 26)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            快照读解决了非阻塞一致性查询问题。<strong>在多客户端并发修改场景下，RocksDB 是如何通过悲观锁（Pessimistic）与乐观锁（Optimistic）事务引擎防止脏写与幻读的？</strong> 让我们进入下一页 Slide 26！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">25</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[62.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="24.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">多版本并发控制 (MVCC) 与 Snapshot 快照读取机制</span>
+            <a href="26.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="24.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="26.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解 MVCC 多版本并发控制与快照读的核心设计：</span>
+                    “向学员做深度并发与版本机制剖析：<br/>
+                    1. **进入 Part 04 核心**：前面我们掌握了压实与写停顿治理。现在进入 **Part 04：高级特性、事务并发与生态工业级落地**。这一页 Slide 25，我们直击分布式事务与多版本并发的基石——**MVCC 与 Snapshot**。<br/>
+                    2. **InternalKey 编码与序列号（左侧核心）**：<br/>
+                    - 因为 LSM 是追加写，同一个 key 在磁盘上会有多个版本。RocksDB 如何区分它们？答案是每条记录赋予一个全局严格递增的 **Sequence Number (56-bit)**；<br/>
+                    - 内部编码 `[UserKey] + [SeqNum] + [ValueType]`。排序时按 SeqNum 降序排列，新版本排在前面。<br/>
+                    3. **快照读与非阻塞隔离（右侧核心）**：<br/>
+                    - 当客户端获取 `Snapshot` 时（如 Seq = 100），在扫描时只要遇到 Seq $\le$ 100 的版本就可见，遇到 Seq > 100 的版本就跳过；<br/>
+                    - 惊艳之处在于：**读操作完全不需要加锁**！因为历史 SSTable 是只读的。而为了防止 Compaction 删掉活跃快照需要的数据，RocksDB 会维护最小活动快照指针，在快照释放前暂不清理物理块。<br/>
+                    4. **引出下文 Slide 26**：快照读解决了无锁一致性查询。那么在多客户端并发写入时，**悲观锁与乐观锁事务引擎是如何保障隔离性的？** 让我们进入下一页 Slide 26！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '26.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '24.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

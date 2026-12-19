@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 17 - Compaction 核心使命：空间回收、多版本消除与全局局部有序性重构 (Compaction Core Mission)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-compress text-rocks-600"></i>
+                <span>Part 03 · 压实机制 (Compaction) 策略与写停顿治理</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Compaction 核心使命：空间回收、多版本消除与全局有序性重构
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Compaction Mechanics: Multi-Way External Merge Sort, Dead Version GC, Tombstone Purging &amp; Global-Local Order Reconstruction
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Why Compaction is Mandatory & Technical Debt of Append-Only -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-triangle-exclamation text-rocks-600"></i>
+                        为什么必须执行 Compaction？偿还追加写的“技术债务”
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Why Compaction</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        LSM-Tree 通过<strong>纯内存追加与异地更新</strong>获得了极致写入性能，但若不加以治理，磁盘端会迅速积累毁灭性的<strong>三大约束债务</strong>：
+                    </p>
+
+                    <!-- 4 Core Missions Cards -->
+                    <div class="space-y-1.5 font-mono text-[8.5px]">
+                        
+                        <!-- Mission 1: Space Amplification Explosion -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-trash-can text-rose-600"></i>
+                                    1. 消除过期历史版本与物理垃圾回收 (Dead Version GC)
+                                </span>
+                                <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-sans font-bold">抑制 SA 空间爆炸</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                同一 Key 被修改 1,000 次，磁盘上将堆积 1,000 条历史版本。Compaction 执行多路归并时，<strong>仅保留全局未被快照引用的最新版本</strong>，彻底回收历史旧值废弃空间。
+                            </p>
+                        </div>
+
+                        <!-- Mission 2: Tombstone Purging -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-skull-crossbones text-amber-600"></i>
+                                    2. 墓碑标记下沉与物理最终销毁 (Tombstone Purging)
+                                </span>
+                                <span class="text-[7.5px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-sans font-bold">真正释放磁盘</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                删除操作写入的 Tombstone 自身也占用空间！只有当 Tombstone 下沉至<strong>最底层（Bottommost Level）或确认其下所有层级均无该 Key 的旧版时</strong>，墓碑本身才能被物理安全丢弃。
+                            </p>
+                        </div>
+
+                        <!-- Mission 3: Read Amplification Suppression -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-magnifying-glass-arrow-right text-indigo-600"></i>
+                                    3. 阻断读放大恶化与文件碎片合并 (Suppress Read Amp)
+                                </span>
+                                <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">加速点查/范围扫</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                内存频繁 Flush 会在 L0 产生大量重叠小文件。Compaction 将小文件融合成大文件，控制单层 SSTable 数量，<strong>防止单次 `Get()` 穿透数十个文件</strong>，降低 MergingIterator 堆开销。
+                            </p>
+                        </div>
+
+                        <!-- Mission 4: Key Disjointness Reconstruction -->
+                        <div class="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-1">
+                                <span class="flex items-center gap-1.5">
+                                    <i class="fa-solid fa-arrow-down-short-wide text-emerald-600"></i>
+                                    4. 全局局部有序性重构与单层区间互斥 (Key Disjointness)
+                                </span>
+                                <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">实现二分定位</span>
+                            </div>
+                            <p class="text-[8px] text-slate-600 font-sans mt-0.5 leading-tight">
+                                将 L0 乱序重叠数据归并到 L1 及更深层，强制构建<strong>“单层内部各 SSTable 的 $[Smallest, Largest]$ 绝对严格互斥无重叠”</strong>，赋予 $L_1 \dots L_n$ 极速二分定位能力。
+                            </p>
+                        </div>
+
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>本质论断</strong>：Compaction 是 LSM-Tree <strong>将写入时节省的前台 I/O 成本，平摊到后台异步批量重构</strong>的核心发动机！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Multi-Way Merge Sort Algorithm & Physical Execution Pipeline -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-arrows-split-up-and-left text-accent-indigo"></i>
+                        多路外排序归并拓扑与 Compaction 物理执行流水线
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Merge Sort Engine</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Compaction 底层采用<strong>多路外排序归并（Multi-way External Merge Sort）</strong>，由专属后台工作线程池以流式追加方式重构文件：
+                    </p>
+
+                    <!-- Multi-Way Merge Sort Visual Schema -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-400 font-bold border-b border-slate-800 pb-1">
+                            <span><i class="fa-solid fa-sitemap mr-1"></i> 多路归并排序拓扑模型 ($L_i \to L_{i+1}$)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Streaming Merge</span>
+                        </div>
+
+                        <!-- Before Compaction State -->
+                        <div class="p-1.5 rounded bg-slate-800/80 border border-slate-700 space-y-1 text-[7.5px]">
+                            <div class="flex items-center justify-between text-indigo-300">
+                                <span class="font-bold">输入层 $L_i$:</span>
+                                <span class="bg-indigo-950 px-1 py-0.2 rounded border border-indigo-700 text-indigo-200">SSTable [20, 58] (触发超限)</span>
+                            </div>
+                            <div class="flex items-center justify-between text-cyan-300">
+                                <span class="font-bold">下层重叠 $L_{i+1}$:</span>
+                                <span class="text-slate-300">[5, 23], [25, 47], [48, 60] (Key 区间有交集的所有文件)</span>
+                            </div>
+                        </div>
+
+                        <!-- Action Merge Arrow -->
+                        <div class="text-center text-[7.5px] text-amber-300 py-0.2">
+                            <i class="fa-solid fa-arrow-down mr-1"></i> 多路归并迭代器扫描 $\to$ MVCC 去重 $\to$ 墓碑消除 $\to$ 顺序切块写出
+                        </div>
+
+                        <!-- After Compaction State -->
+                        <div class="p-1.5 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200 text-[7.5px] flex items-center justify-between">
+                            <span class="font-bold text-emerald-300">生成新 $L_{i+1}$:</span>
+                            <span class="font-mono text-emerald-200 font-bold">[5, 21], [22, 37], [38, 49], [51, 60] (完全互斥连续)</span>
+                        </div>
+                    </div>
+
+                    <!-- 4-Step Physical Execution Timeline Box -->
+                    <div class="space-y-1 text-[8px] font-mono">
+                        <div class="p-1 rounded-lg bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded bg-indigo-600 text-white font-bold flex items-center justify-center shrink-0 text-[7.5px] mt-0.5">1</span>
+                            <div><strong>选择候选文件 (Compaction Picking)</strong>: 巡检各层得分 Score，选出最迫切需要下沉的 SSTable 文件及下层重叠文件。</div>
+                        </div>
+                        <div class="p-1 rounded-lg bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded bg-cyan-600 text-white font-bold flex items-center justify-center shrink-0 text-[7.5px] mt-0.5">2</span>
+                            <div><strong>流式迭代与过滤 (Deduplication)</strong>: 建立多路迭代器堆，保留最新可见版本，过滤不可见旧版本与已到底层的 Tombstone。</div>
+                        </div>
+                        <div class="p-1 rounded-lg bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded bg-amber-600 text-white font-bold flex items-center justify-center shrink-0 text-[7.5px] mt-0.5">3</span>
+                            <div><strong>顺序写出新 SSTable (Write New SSTs)</strong>: 达到目标大小（如 64MB）时切分新文件，生成全新 Index/Filter Block 并落盘。</div>
+                        </div>
+                        <div class="p-1 rounded-lg bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                            <span class="w-4 h-4 rounded bg-emerald-600 text-white font-bold flex items-center justify-center shrink-0 text-[7.5px] mt-0.5">4</span>
+                            <div><strong>VersionEdit 提交与清理 (Commit &amp; Purge)</strong>: 原子提交 Manifest 更新 VersionSet，物理删除旧 SSTable 文件。</div>
+                        </div>
+                    </div>
+
+                    <!-- Transition to Leveled Compaction Slide 18 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 下一步算法深剖 (To Slide 18)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            明确了 Compaction 的核心使命与归并流水线后，RocksDB 针对不同业务负载提供了多种压缩策略。<strong>最经典的“分层压缩策略（Leveled Compaction）”内部是如何按 10 倍容量阶梯挑选文件、计算压实得分并控制放大因子的？</strong> 让我们进入下一页 Slide 18！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">17</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[42.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="16.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Compaction 核心使命：空间回收与全局有序重构</span>
+            <a href="18.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="16.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="18.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解 Compaction 的本质是偿还追加写的“技术债务”：</span>
+                    “向学员做深度技术与物理归并剖析：<br/>
+                    1. **进入 Part 03 核心**：在 Part 02 中，我们看到了 LSM-Tree 写有多快、读有多精妙。但正如我们在 Part 01 讲 RUM 猜想时所说，天下没有免费的午餐！追加写带来的代价就是：旧版本堆积在磁盘上、删除只是追加墓碑、L0 小文件碎片漫天飞舞。如果不加整理，数据库迟早因为空间爆炸和读放大雪崩而瘫痪！这就是 **Compaction（压实归并）** 必须存在的根本原因。<br/>
+                    2. **Compaction 的 4 大核心使命（左侧核心）**：<br/>
+                    - **使命 1 (多版本消除)**：修改同一个 key 100 次，Compaction 时只保留最新的一条，扔掉 99 条旧垃圾，大幅降低空间放大（SA）；<br/>
+                    - **使命 2 (墓碑物理销毁)**：删除不是立刻擦除，墓碑必须一路下沉，确认其下方所有层级都没有该 key 的旧版本时，墓碑自身才能被物理抹去；<br/>
+                    - **使命 3 (控制读放大)**：把大量小文件合并成大文件，降低文件数量；<br/>
+                    - **使命 4 (重构单层互斥有序性)**：L0 各文件 key 范围是有重叠的，下沉到 L1 及以后，通过多路归并把重叠彻底消灭，使得单层内部所有文件严格互斥有序，支持二分查找！<br/>
+                    3. **多路外排序归并流水线（右侧核心执行）**：<br/>
+                    - 带领学员看右侧模型：从 $L_i$ 挑出一个超限文件（如 [20, 58]），必须拉上下层 $L_{i+1}$ 中所有与之重叠的文件一起合并；<br/>
+                    - 经由多路归并排序，输出一批全新的、大小均匀（如 64MB）且 key 绝对互斥的新 SSTable，然后原子提交 Manifest 并安全销毁旧文件。<br/>
+                    4. **引出下文 Slide 18**：既然 Compaction 的基本原理是多路归并，那么 RocksDB 是如何按层级容量组织并调度归并任务的？下一页 Slide 18，我们将深入学习 **分层压缩策略（Leveled Compaction）深度拆解！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '18.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '16.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 24 - 列族 (Column Family) 架构与元数据变更 (Manifest Log)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cubes-stacked text-rocks-600"></i>
+                <span>Part 03 · 压实机制 (Compaction) 策略与写停顿治理 (Part 03 收官)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                列族 (Column Family) 架构与元数据变更 (Manifest Log)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Column Family Architecture, Shared WAL vs. Independent LSM Trees, Manifest VersionEdit Delta Log &amp; Atomic VersionSet State Machine
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Column Family Multi-Tenancy & Shared WAL Mechanics -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-table-columns text-rocks-600"></i>
+                        多租户逻辑隔离：共享单一 WAL 与独立 LSM 树集合
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Column Family</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为支持单实例下多业务形态的逻辑隔离，RocksDB 引入了<strong>列族（Column Family, CF）</strong>，打破了 LevelDB 单库单命名空间的局限：
+                    </p>
+
+                    <!-- Column Family Architecture Topology Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-sitemap mr-1"></i> 列族物理资源共享与隔离铁律：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Core Invariant</span>
+                        </div>
+
+                        <!-- 2 Key Architecture Points -->
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-indigo-950/60 border border-indigo-700 text-indigo-200 space-y-0.5">
+                                <div class="flex items-center justify-between">
+                                    <strong class="text-indigo-300 font-mono"><i class="fa-solid fa-share-nodes mr-1"></i> 1. 全局物理共享：单一 WAL 文件</strong>
+                                    <span class="text-[7px] bg-indigo-900 text-indigo-200 px-1 py-0.2 rounded font-mono">1 Global WAL</span>
+                                </div>
+                                <p class="leading-tight text-slate-300">
+                                    实例中所有 CF 的写入<strong>统一顺序追加写入同一个 WAL 文件</strong>！每条记录带有 <code>cf_id (varint32)</code>。避免了多 WAL 引发的磁盘磁头剧烈寻道与并发 <code>fsync()</code> 冲突！
+                                </p>
+                            </div>
+
+                            <div class="p-1.5 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200 space-y-0.5">
+                                <div class="flex items-center justify-between">
+                                    <strong class="text-emerald-300 font-mono"><i class="fa-solid fa-boxes-stacked mr-1"></i> 2. 局部物理隔离：独立 MemTable 与独立 SSTables</strong>
+                                    <span class="text-[7px] bg-emerald-900 text-emerald-200 px-1 py-0.2 rounded font-mono">Isolated Trees</span>
+                                </div>
+                                <p class="leading-tight text-slate-300">
+                                    每个 CF 拥有<strong>独立的 Active/Immutable MemTable、独立的 Block Cache 配额及完全隔离的 $L_0 \dots L_n$ SSTable 分层空间</strong>，可针对各 CF 单独配置 Compaction 算法！
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Cross-CF Atomic WriteBatch Box -->
+                    <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-emerald-700 flex items-center gap-1">
+                                <i class="fa-solid fa-layer-group text-emerald-600"></i> 跨列族原子写入 (Cross-CF Atomic WriteBatch)
+                            </span>
+                            <span class="text-[7.5px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-sans font-bold">Atomic Batch</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>工业应用典型（TiKV 底座）</strong>：TiKV 实例在单个 RocksDB 中拆分 <code>default</code>（存真实 Value）、<code>write</code>（存 MVCC Commit 记录）与 <code>lock</code>（存悲观锁）三大列族。<br/>
+                            • <strong>跨 CF 原子批提交</strong>：单次 <code>WriteBatch</code> 可同时包含针对多个不同列族的 <code>Put/Delete</code> 操作，通过单一 WAL 保证跨列族操作的<strong>绝对原子性（Atomicity）</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>设计精髓</strong>：共享 WAL 保障磁盘顺序写入与原子事务，独立 LSM 树实现不同业务负载参数调优隔离！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: VersionSet, VersionEdit & Manifest Atomic State Machine -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-book-bookmark text-accent-indigo"></i>
+                        元数据版本状态机：VersionSet、VersionEdit 与 Manifest
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Manifest Engine</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Flush 与 Compaction 每秒创建和销毁大量 SSTable 文件。RocksDB 通过<strong>增量 Delta 日志与版本状态机</strong>实现零锁原子切换：
+                    </p>
+
+                    <!-- VersionSet State Machine Topology Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-code-branch mr-1"></i> VersionSet 增量演化与 Manifest 日志拓扑：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Version Transition</span>
+                        </div>
+
+                        <!-- VersionEdit Concept Flow -->
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-cyan-300">① Version (当前快照)</strong>: 维护某一时刻所有活跃 SSTable 文件的指针集合与引用计数（Ref Count）</span>
+                                <span class="text-[7px] text-cyan-300 font-mono">Immutable View</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-amber-300">② VersionEdit (增量事务)</strong>: 记录一次变更的 Delta（<code>+add_files: [SST_A, SST_B]</code>, <code>-del_files: [SST_C]</code>）</span>
+                                <span class="text-[7px] text-amber-300 font-mono">Delta Log</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-emerald-300">③ MANIFEST Log 刷盘</strong>: 将 <code>VersionEdit</code> 顺序写入 <code>MANIFEST-xxxxxx</code>，原子更新当前 VersionSet</span>
+                                <span class="text-[7px] text-emerald-300 font-mono">Atomic Commit</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- CURRENT File & Crash Recovery Callout Box -->
+                    <div class="p-2 rounded-xl bg-white border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-file-shield text-indigo-600"></i> CURRENT 指针与崩溃恢复一致性重放
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">Crash Consistency</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>CURRENT 文件锚点</strong>：磁盘根目录下的 <code>CURRENT</code> 文本文件仅包含一行文本（如 <code>MANIFEST-000042</code>），通过原子重命名（`rename()`）指向当前最新合法的 Manifest。<br/>
+                            • <strong>崩溃恢复流程</strong>：重启时读取 <code>CURRENT</code> $\to$ 顺序重放 <code>MANIFEST</code> 中的全部 `VersionEdit`，在内存中完美重建出崩溃瞬间的 <code>VersionSet</code>，并安全物理删除未被任何 Version 引用的孤儿垃圾文件！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Part 04 Slide 25 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-rocket text-rocks-600 mr-1"></i> Part 03 压实治理闭环，迈向 Part 04 (To Slide 25)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            至此，我们完整掌握了 RocksDB 的分层压实算法、写停顿治理、WiscKey 键值分离与列族元数据版本机。<strong>当并发事务和分布式系统接入 RocksDB 时，它是如何通过 MVCC 快照读与 2PC 两阶段提交保障强一致性的？</strong> 让我们正式进入 Part 04 Slide 25！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">24</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[60.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="23.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">列族 (Column Family) 架构与元数据变更</span>
+            <a href="25.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="23.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="25.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解列族隔离与元数据版本状态机的工业级设计：</span>
+                    “向学员做深度技术与版本一致性剖析：<br/>
+                    1. **列族（Column Family）的核心价值（左侧）**：<br/>
+                    - 在 LevelDB 中，一个 DB 实例只能有一个命名空间，多业务数据混在一起，压缩参数无法精细化定制；<br/>
+                    - RocksDB 引入了列族（CF）。牢记一个核心不变式：**同一个 RocksDB 实例的所有 CF 共享同一个 WAL 文件**，每条 WAL 日志携带 `cf_id`。这样既能保证跨 CF 操作的原子性（`WriteBatch`），又避免了多个 WAL 文件并发 `fsync()` 导致的磁盘磁头剧烈抖动；<br/>
+                    - 但在内存和磁盘上，每个 CF 拥有**独立的 MemTable 和独立的 SSTable 树形结构**，支持独立调优（比如 TiKV 的 `default`、`write`、`lock` 3 个列族）。<br/>
+                    2. **VersionSet 与 Manifest 日志状态机（右侧核心考点）**：<br/>
+                    - 每次 Flush 和 Compaction 都会增删 SSTable 文件。如果每次变动都重写整个元数据目录，开销极其高昂；<br/>
+                    - RocksDB 引入了增量 **`VersionEdit`**，只记录当前变更（新增哪些文件、删除哪些文件），并以纯追加写的方式写入 **`MANIFEST`** 日志文件；<br/>
+                    - 内存中的 **`VersionSet`** 基于引用计数管理多个只读的 `Version`。正在被读取的旧 Version 即使底层文件被 Compaction 删除了，只要引用计数不为 0，物理文件就暂不销毁，保证了非阻塞读取的一致性；<br/>
+                    - **`CURRENT` 文件** 始终原子指向当前最新合法的 Manifest 文件名，重启时按顺序重放即可完美重建版本视图。<br/>
+                    3. **总结 Part 03 并引出 Part 04**：<br/>
+                    - 到此，我们完成了 Part 03 的全部内容（多策略压实、WA/RA/SA 数学推导、写停顿消除、WiscKey 键值分离与列族 Manifest 机制）！<br/>
+                    - 接下来，我们将正式进入 **Part 04：高级特性、事务并发与生态工业级落地**。下一页 Slide 25，我们将深入探讨 **MVCC 多版本并发控制与快照读（Snapshot）机制！**”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '25.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '23.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

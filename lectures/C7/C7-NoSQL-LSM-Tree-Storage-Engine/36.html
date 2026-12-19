@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 36 - 生产级关键内核调优：Block Cache 拓扑与并发线程池黄金配比 (Production Tuning: Block Cache &amp; Thread Pools)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-brands fa-java text-rocks-600"></i>
+                <span>Part 05 · Spring Boot 生产级实战、参数调优与监控</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                生产级关键内核调优：Block Cache 拓扑与并发线程池黄金配比
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Production Parameter Tuning: LRUCache Off-Heap Sizing, max_background_jobs, Compaction Priority &amp; SRE Guardrails (To Slide 37)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: LRUCache Configuration & Off-Heap Memory Control -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-memory text-rocks-600"></i>
+                        LRUCache 堆外内存配额配置与 Java 堆外内存防护
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">BlockCache Tuning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在生产环境中，绝不能让 RocksDB 无限制地抢占系统内存。必须显式配置 <code>LRUCache</code> 隔离堆外内存：
+                    </p>
+
+                    <!-- Java Cache Code Snippet Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8px] text-slate-300 space-y-1">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-code mr-1"></i> BlockCacheConfig.java 生产级堆外缓存配置：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            <span class="text-indigo-400 font-bold">@Bean</span><br/>
+                            <span class="text-indigo-400 font-bold">public</span> DBOptions <span class="text-cyan-300">dbOptions</span>() {<br/>
+                            &nbsp;&nbsp;<span class="text-slate-500">// 1. 创建 512MB 的堆外 LRU Block Cache</span><br/>
+                            &nbsp;&nbsp;Cache cache = <span class="text-amber-300">new</span> LRUCache(<span class="text-purple-300">512</span> * <span class="text-purple-300">1024</span> * <span class="text-purple-300">1024</span>);<br/>
+                            &nbsp;&nbsp;TableFormatConfig tableConfig = <span class="text-amber-300">new</span> BlockBasedTableConfig()<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;.setBlockCache(cache)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;.setBlockSize(<span class="text-purple-300">4</span> * <span class="text-purple-300">1024</span>); <span class="text-slate-500">// 4KB 默认数据块</span><br/>
+                            &nbsp;&nbsp;<br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">return new</span> DBOptions()<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;.setMaxBackgroundJobs(<span class="text-purple-300">8</span>) <span class="text-slate-500">// 充分压榨多核 CPU</span><br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;.setCreateIfMissing(<span class="text-indigo-400 font-bold">true</span>);<br/>
+                            }
+                        </p>
+                    </div>
+
+                    <!-- Memory Sizing Rule Box -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>内存配额红线</strong>：Java 堆内存（如 <code>-Xmx4g</code>）与 RocksDB 堆外 BlockCache 配额之和必须严格小于容器宿主机最大物理内存，留出 20% 给 OS PageCache！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Thread Pool Configuration & Transition to Slide 37 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sliders text-accent-indigo"></i>
+                        后台线程池调优与向 Slide 37 运维监控的过渡
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Threads &amp; Metrics</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        为了在生产高并发下保持稳定，必须对后台并发任务进行精细化分配：
+                    </p>
+
+                    <!-- Thread Pool Tuning Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">生产调优参数</th>
+                                    <th class="p-1 font-bold text-indigo-700">推荐生产值</th>
+                                    <th class="p-1 font-bold text-slate-700">业务调优收益说明</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800"><code>max_background_jobs</code></td>
+                                    <td class="p-1 text-indigo-700 font-bold">8 ~ 16</td>
+                                    <td class="p-1 text-slate-600 font-sans">动态分配给 Flush 与 Compaction 的总线程池大小</td>
+                                </tr>
+                                <tr class="bg-rocks-50/50">
+                                    <td class="p-1 font-bold text-slate-800"><code>delayed_write_rate</code></td>
+                                    <td class="p-1 text-indigo-700 font-bold">16MB/s ~ 64MB/s</td>
+                                    <td class="p-1 text-slate-600 font-sans">防止写停顿（Write Stalls）的平滑限流速率</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Production Guardrails Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8px] text-slate-300 space-y-1">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-shield-halved mr-1"></i> 生产环境避坑指南 (SRE Guardrails)：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            • 切忌在生产中直接使用默认的 <code>max_background_jobs = 2</code>，否则现代 NVMe 固态硬盘的算力将被严重浪费，导致 L0 文件堆积引发写停顿！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 37 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 进阶生产运维与监控 (To Slide 37)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            内核调优参数已完成。<strong>在生产环境中，如何通过 Prometheus 与 Grafana 监控 RocksDB 的 Compaction 队列深度与内存指标？</strong> 让我们进入下一页 Slide 37！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">36</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[90.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="35.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">生产级关键内核调优：Block Cache 与并发线程池</span>
+            <a href="37.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="35.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="37.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员掌握如何在 Java 中通过 Java API 配置 LRUCache 堆外内存与并发线程池：</span>
+                    “向学员做 Java 配置与参数调优剖析：<br/>
+                    1. **LRUCache 与堆外内存隔离（左侧）**：<br/>
+                    - 在 Spring Boot 中集成 RocksDB 时，绝对不能让 C++ 层无限制占用内存；<br/>
+                    - 我们通过 `new LRUCache(512 * 1024 * 1024)` 显式分配 512MB 堆外 Block Cache，防止触发 JVM OOM 或宿主机 OOM。<br/>
+                    2. **并发线程池调优（右侧核心）**：<br/>
+                    - 强调 `max_background_jobs` 的设置。默认值 2 根本喂不饱现代 NVMe 固态硬盘，生产环境必须根据 CPU 核心数配置为 8~16。<br/>
+                    3. **引出下文 Slide 37**：调优做完了。**在生产运维中，如何通过监控指标实时观察 RocksDB 的健康状态并进行故障排查？** 让我们进入下一页 Slide 37！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '37.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '35.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

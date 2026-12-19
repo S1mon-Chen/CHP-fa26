@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 29 - 流式计算状态底座：Apache Flink 基于 RocksDB 的超大 State Backend 与增量 Checkpoint</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        rocks: {
+                            50: '#fff7ed',
+                            100: '#ffedd5',
+                            200: '#fed7aa',
+                            500: '#f97316',
+                            600: '#ea580c',
+                            700: '#c2410c',
+                            800: '#9a3412',
+                            900: '#7c2d12',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            rust: '#ea580c'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rocks-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 7 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rocks-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-rocks-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rocks-50 border border-rocks-200 text-rocks-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-stream text-rocks-600"></i>
+                <span>Part 04 · 高级特性、事务并发与生态工业级落地</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                流式计算状态底座：Apache Flink 基于 RocksDB 的超大 State Backend 与增量 Checkpoint
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Flink Embedded RocksDBStateBackend Architecture: Breaking JVM Heap Limits, SSTable-based Incremental Checkpoints &amp; Remote DFS Sync
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: EmbeddedRocksDBStateBackend Architecture & Heap Breakthrough -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-database text-rocks-600"></i>
+                        <code>EmbeddedRocksDBStateBackend</code> 突破 JVM 内存极限
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rocks-100 border border-rocks-200 text-rocks-800 font-mono text-[10px] font-bold">Beyond Heap</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在 Apache Flink 流式计算中，当任务窗口状态达到数百 GB 甚至数 TB 时，传统的 <code>HashMapStateBackend</code> 会遭遇严重的 <strong>JVM 垃圾回收（GC）停顿与 Out-Of-Memory (OOM)</strong>：
+                    </p>
+
+                    <!-- Flink State Backend Comparison Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-scale-balanced mr-1"></i> Flink 两大主流 StateBackend 物理对比：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Heap vs Off-Heap</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-rose-950/60 border border-rose-700 text-rose-200 space-y-0.5">
+                                <strong class="text-rose-300 font-mono block">HashMapStateBackend (纯内存)</strong>
+                                <p class="text-[7.5px] text-slate-300 leading-tight">
+                                    状态全在 JVM 堆内存中。优点是访问极快；缺点是<strong>受限于 JVM 堆大小（通常 &lt; 50GB）</strong>，超大状态必触发 Full GC 灾难。
+                                </p>
+                            </div>
+                            <div class="p-1.5 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-200 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block">EmbeddedRocksDBStateBackend</strong>
+                                <p class="text-[7.5px] text-slate-300 leading-tight">
+                                    状态序列化后存入本地 C++ 嵌入式 RocksDB 实例。<strong>状态容量仅受限于本地 SSD 磁盘大小（TB 级）</strong>，彻底告别 JVM GC 烦恼！
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Local Disk & Off-Heap Mechanics Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-hard-drive text-indigo-600"></i> 本地磁盘持久化与内存缓存协同
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">Local SSD + BlockCache</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>本地存储</strong>：每个 Flink TaskManager 节点在其本地高速 NVMe SSD 目录中运行独立的 RocksDB 实例。<br/>
+                            • <strong>读写加速</strong>：热状态通过 Block Cache 缓存在堆外内存中，冷状态安全下沉至本地 SSD 文件。
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-rocks-600 text-xs shrink-0"></i>
+                        <span><strong>架构收益</strong>：将大规模流式状态管理从“内存敏感型”解放为“磁盘扩展型”，支撑超大 Window/Join 计算！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Incremental Checkpoint Mechanics & DFS Sync -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cloud-arrow-up text-accent-indigo"></i>
+                        基于 SSTable 的增量 Checkpoint 与远程分布式文件系统 (DFS) 同步
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Incremental Checkpoint</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在大状态下，如果每次 Checkpoint 都要把几百 GB 的状态全部上传到远程分布式文件系统（如 HDFS / S3），网络带宽将瞬间被打满。Flink 巧妙利用 RocksDB **SSTable 文件不可变（Immutable）** 的天然特性：
+                    </p>
+
+                    <!-- Incremental Checkpoint Workflow Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-rotate mr-1"></i> Flink 增量 Checkpoint 物理工作流：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">SSTable Hard-Link</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-indigo-300 font-mono">1. 触发 Flush 与快照</strong>: 当 Flink JobManager 发起 Checkpoint 时，RocksDB 立即对当前 MemTable 执行 Flush，生成新的 SSTable 文件。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. 增量文件收集 (New SSTs Only)</strong>: 由于历史 SSTable 文件是只读不可变的，本次 Checkpoint <strong>只需将上一次 Checkpoint 之后新生成的小部分 SSTable 上传到 HDFS/S3</strong>，历史 SSTable 直接复用！
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Comparison Table: Full vs Incremental Checkpoint -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">Checkpoint 维度</th>
+                                    <th class="p-1 font-bold text-rose-700">全量 Checkpoint (Full)</th>
+                                    <th class="p-1 font-bold text-emerald-700">增量 Checkpoint (Incremental)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">每次上传数据量</td>
+                                    <td class="p-1 text-rose-600 font-sans">全量状态大小 (如 500 GB)</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">仅新增 SST (如 20 MB)，极小！</td>
+                                </tr>
+                                <tr class="bg-rocks-50/50">
+                                    <td class="p-1 font-bold text-rocks-900">Checkpoint 耗时</td>
+                                    <td class="p-1 text-rose-600 font-sans">数分钟到数十分钟（严重阻塞反压）</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">数秒以内（轻量无感，消除反压）</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800">恢复重试 (Failover)</td>
+                                    <td class="p-1 text-slate-600 font-sans">下载完整快照</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">下载元数据清单并按需拉取 SST</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 30 -->
+                    <div class="p-2 rounded-xl bg-rocks-50/80 border border-rocks-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-rocks-900 block"><i class="fa-solid fa-forward text-rocks-600 mr-1"></i> 迈向时序大数据实战 (To Slide 30)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            流式计算状态底座解决了 Flink 的超大状态与增量备份。<strong>在物联网与车联网领域，当每秒百万条传感器时序数据涌入时，云原生时序数据库是如何进行架构设计与落库建模的？</strong> 让我们进入下一页 Slide 30！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">29</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rocks-600 h-full w-[72.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="28.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Flink RocksDB 状态后端与增量 Checkpoint</span>
+            <a href="30.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rocks-50 hover:text-rocks-600 hover:border-rocks-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="28.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="30.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rocks-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rocks-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rocks-50 border border-rocks-200">
+                    <span class="font-bold text-rocks-900 block mb-1">🎯 引导学员理解 RocksDB 如何赋能大数据实时流计算（Apache Flink）：</span>
+                    “向学员做深度大数据生态与状态后端剖析：<br/>
+                    1. **Flink 状态后端的痛点（左侧）**：<br/>
+                    - 在 Flink 流计算中，如果做大窗口（Window）或超大关联（Join），状态数据可能高达几百 GB。如果全放在 JVM 堆内存（`HashMapStateBackend`），不仅极易引发 Full GC 导致整个作业卡死，还会让堆内存直接被打爆（OOM）；<br/>
+                    - **EmbeddedRocksDBStateBackend 破局**：Flink 将状态序列化后存入底层的 C++ 嵌入式 RocksDB 实例。由于 RocksDB 把冷数据下沉到本地 SSD 磁盘，内存仅缓存热点 Block，使得 Flink 能够轻松支撑 **TB 级超大状态**！<br/>
+                    2. **增量 Checkpoint 的精妙机制（右侧核心）**：<br/>
+                    - 如果每次 Checkpoint 都要把几百 GB 的状态全量上传到 HDFS/S3，网络带宽会瞬间崩溃，并导致严重的流计算反压（Backpressure）；<br/>
+                    - Flink 利用了 RocksDB **SSTable 文件只读不可变** 的物理特性：每次 Checkpoint 只需把自上次以来新生成的微量 SSTable 文件上传到分布式文件系统，历史 SSTable 直接复用硬链接（Hard Link）；<br/>
+                    - 这使得 Checkpoint 耗时从数十分钟缩短到数秒，彻底消除了反压隐患。<br/>
+                    3. **引出下文 Slide 30**：流计算底座讲完了，在大数据时序存储领域，**当物联网与车联网海量传感器数据涌入时，我们该如何进行时序落库建模与架构设计？** 让我们进入下一页 Slide 30！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '30.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '28.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
