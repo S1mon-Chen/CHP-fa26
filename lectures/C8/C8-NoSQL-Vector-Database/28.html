@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 28 - 二阶段精排 (Re-ranking)：Cross-Encoder、BGE-Reranker 与 Late Interaction (ColBERT)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-fire text-purple-600"></i>
+                <span>Part 04 · AI 智能检索与多模态混合召回架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                二阶段精排 (Re-ranking)：Cross-Encoder、BGE-Reranker 与 Late Interaction (ColBERT)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Two-Stage Reranking: Bi-Encoder vs. Cross-Encoder Attention, BGE-Reranker Deep Semantic Scoring &amp; MaxSim Late Interaction (ColBERT)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-layer-group text-purple-600"></i>
+                        双塔架构 (Bi-Encoder) 与交叉编码器 (Cross-Encoder) 架构对比
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 font-mono text-[10px] font-bold">Cross-Encoder</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        初筛召回（如 RRF Top-100）由于采用双塔（Bi-Encoder）独立编码，错失了 Query 与 Document 词级别的深层交互。<strong>二阶段精排（Re-ranker）</strong>引入了全量交叉注意力机制：
+                    </p>
+
+                    <!-- Bi-Encoder vs Cross-Encoder Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-code-branch mr-1"></i> 检索双范式物理差异分析：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Attention Paradigms</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1.5 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                                <strong class="text-amber-300 font-mono block">1. 双塔模型 (Bi-Encoder)</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    Query 与 Doc 分别独立通过 Transformer 编码成向量，只在最后计算余弦相似度。<strong>计算极快（可离线建索引），但无词间细粒度交互。</strong>
+                                </p>
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block">2. 交叉编码器 (Cross-Encoder)</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    Query 与 Doc 拼接后（<code>[CLS] Query [SEP] Doc [SEP]</code>）整体送入 Transformer。<strong>每一层均执行 Full Self-Attention，捕捉所有词对间的交叉特征。</strong>
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- BGE-Reranker & Performance Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-[8.5px] space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-purple-900 flex items-center gap-1">
+                                <i class="fa-solid fa-star text-purple-600"></i> BGE-Reranker 与智源研究院 (BAAI) 精排标准
+                            </span>
+                            <span class="text-[7.5px] bg-purple-100 text-purple-800 px-1 py-0.2 rounded font-sans font-bold">State-of-the-Art</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            以 <strong>BGE-Reranker-Large</strong> 为代表的 Cross-Encoder 模型在各大 RAG 评测中表现卓越。它输出 0~1 的语义相关度概率值，对初筛 Top-100 进行深度精排，过滤掉伪相关文档，将送给大模型的上下文精度提升至极致！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-purple-600 text-xs shrink-0"></i>
+                        <span><strong>架构心法</strong>：双塔管召回（速度快、基数大），交叉编码器管精排（精度高、吞吐低），二者呈完美漏斗互补！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-cyan"></i>
+                        晚期交互 (Late Interaction) 与 ColBERT 架构革新
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">ColBERT &amp; MaxSim</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        虽然 Cross-Encoder 精度极高，但无法离线建索引，在线计算开销极大。斯坦福大学提出的 <strong>ColBERT (Late Interaction)</strong> 兼顾了双塔的速度与交叉编码器的精度：
+                    </p>
+
+                    <!-- ColBERT MaxSim Formula Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-square-root-variable mr-1"></i> ColBERT MaxSim 晚期交互打分方程：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Token-Level Dot Product</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            设 Query 的 Token 向量集合为 $Q$，Document 的 Token 向量集合为 $D$：
+                        </p>
+                        <div class="text-center text-cyan-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{Score}(Q, D) = \sum_{q \in Q} \max_{d \in D} \left( q \cdot d^\top \right)$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>核心机制</strong>：离线将 Doc 的每个 Token 独立编码保存；在线检索时，对 Query 的每个 Token，在 Doc 的所有 Token 中寻找最大点积（MaxSim），最后求和。<strong>既支持向量离线索引加速，又保留了词级别的精细交互！</strong>
+                        </p>
+                    </div>
+
+                    <!-- Comparison Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-purple-50 text-purple-950 border-b border-purple-100">
+                                    <th class="p-1.5 font-bold">精排/交互维度</th>
+                                    <th class="p-1.5 font-bold text-amber-700">双塔 Bi-Encoder (Embedding)</th>
+                                    <th class="p-1.5 font-bold text-indigo-700">交叉编码器 Cross-Encoder</th>
+                                    <th class="p-1.5 font-bold text-cyan-700">晚期交互 ColBERT</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">词间交互时机</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">无 (仅最终句向量点积)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">第一层开始全量自注意力交互</td>
+                                    <td class="p-1.5 text-cyan-700 font-bold font-sans">最后一层 Token 级 MaxSim 点积</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">离线向量建索引</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">支持 (HNSW 向量索引)</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">不支持 (无法预先离线建图)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">支持 (可构建多向量索引)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">在线推理延迟</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">极低 ($\le 5\text{ms}$)</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">极高 ($50\sim 200\text{ms}$)</td>
+                                    <td class="p-1.5 text-amber-700 font-sans">中等 ($10\sim 20\text{ms}$)</td>
+                                </tr>
+                                <tr class="bg-purple-50/30">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">检索准确率 (NDCG)</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">中等</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">最高 (业界上限)</td>
+                                    <td class="p-1.5 text-cyan-700 font-bold font-sans">极高 (逼近 Cross-Encoder)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 29 -->
+                    <div class="p-2 rounded-xl bg-purple-50/80 border border-purple-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-purple-900 block"><i class="fa-solid fa-forward text-purple-600 mr-1"></i> 企业级 RAG 知识库与分块策略 (To Slide 29)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            精排与晚期交互技术已全面剖析。<strong>在将海量 PDF / 网页切片灌入向量库时，企业级 RAG 系统该如何科学设计文本分块策略（Chunking Strategy）与重叠窗口？</strong> 让我们进入下一页 Slide 29！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">28</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[70.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="27.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">二阶段精排：Cross-Encoder、BGE-Reranker 与 ColBERT</span>
+            <a href="29.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="27.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="29.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解二阶段精排（Re-ranker）在现代 RAG 架构中的统治地位与 ColBERT 晚期交互创新：</span>
+                    “向学员做深度双塔 vs 交叉编码器与 ColBERT 架构剖析：<br/>
+                    1. **为什么双塔模型（Bi-Encoder）还需要精排？**：<br/>
+                    - 双塔模型把 Query 和 Doc 分开编码，计算极快，但它们在编码时‘互不相知’，错失了词级别的交叉特征；<br/>
+                    - **二阶段精排（Cross-Encoder，左侧核心）**：将 Query 和 Doc 拼接后整体送入 Transformer（如 BGE-Reranker），每一层都在做全量自注意力交互。虽然计算量大（无法预先建索引），但对初筛的 Top-100 候选集进行重排，准确率呈断崖式上升！<br/>
+                    2. **ColBERT 晚期交互（Late Interaction，右侧核心）**：<br/>
+                    - Cross-Encoder 太慢，Bi-Encoder 不准。斯坦福大学提出的 **ColBERT** 完美折中：离线把 Doc 的每个 Token 独立编码成向量（支持 HNSW 索引），在线检索时对 Query 的每个 Token 用 MaxSim 操作在 Doc 词向量中寻找最大点积并求和；<br/>
+                    - 既保留了 Token 级的深度语义交互，又支持了离线向量建索引加速！<br/>
+                    3. **引出下文 Slide 29**：精排搞定了。**在灌库阶段，面对海量 PDF 与网页文档，企业级 RAG 系统该如何科学设计文本分块策略（Chunking Strategy）与重叠窗口？** 让我们进入下一页 Slide 29！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '29.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '27.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

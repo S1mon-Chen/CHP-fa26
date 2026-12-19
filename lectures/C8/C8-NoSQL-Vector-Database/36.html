@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 36 - 生产级性能压测与调优：ANN-Benchmarks 基准测试、内存配额与并发 Channel 优化 (Production Benchmarking &amp; Tuning)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-chart-line text-purple-600"></i>
+                <span>Part 05 · Spring Boot 生产级实战、参数调优与监控</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                生产级性能压测与调优：ANN-Benchmarks 基准测试、内存配额与并发 Channel 优化
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Production Benchmarking: ANN-Benchmarks Framework, QPS vs. Recall Pareto Frontier, JVM Heap/Off-Heap Sizing &amp; gRPC Concurrency Channel Tuning
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-gauge-high text-purple-600"></i>
+                        ANN-Benchmarks 评估框架与召回率-QPS 帕累托前沿 (Pareto Frontier)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 font-mono text-[10px] font-bold">ANN-Benchmarks</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在将向量微服务推向生产前，必须通过标准评测工具 <code>ANN-Benchmarks</code> 绘制 **Recall vs. QPS 帕累托前沿曲线**：
+                    </p>
+
+                    <!-- Core Metrics Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-chart-area mr-1"></i> 帕累托前沿曲线与压测核心指标：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Pareto Curve</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-amber-300 font-mono">1. Recall@10 饱和度边界</strong>: 
+                                在生产 RAG 场景中，调大 <code>efSearch</code> 或 <code>nprobe</code> 可以将召回率从 95% 提升至 99.5%，但 QPS 会呈现非线性指数级下跌。
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. P99 延迟稳定性</strong>: 
+                                压测时不仅要看平均 QPS，更要监控高并发下 P99 延迟是否保持在 $\le 10\text{ms}$ 以内。
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-purple-600 text-xs shrink-0"></i>
+                        <span><strong>压测准则</strong>: 盲目追求 100% 召回会摧毁微服务吞吐，找到业务 SLA 与吞吐平衡的拐点（拐角处）是调优终极目标！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sliders text-accent-cyan"></i>
+                        Spring Boot JVM 堆内外内存配额与 gRPC Concurrency Channel 优化
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">JVM &amp; gRPC Tuning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在 Spring Boot 微服务调用 Milvus 时，合理的 JVM 内存划分与 gRPC 连接池多路复用直接决定系统上限：
+                    </p>
+
+                    <!-- JVM & gRPC Tuning Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> Spring Boot + Milvus 生产调优关键配置：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Production Best Practice</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-cyan-300 font-mono">1. JVM 堆内存与 GC 调优</strong>: 
+                                建议采用 G1 / ZGC 垃圾回收器，预留充足的堆内存（如 <code>-Xmx8g -Xms8g</code>），避免频繁 Full GC 导致 gRPC 心跳超时中断。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. gRPC Netty 线程池与 Channel 管道复用</strong>: 
+                                调整 Netty 客户端 Worker 线程数，确保高并发调用时不发生线程阻塞。
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Comparison Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-purple-50 text-purple-950 border-b border-purple-100">
+                                    <th class="p-1.5 font-bold">压测调优维度</th>
+                                    <th class="p-1.5 font-bold text-rose-700">默认盲目配置 (Default Setup)</th>
+                                    <th class="p-1.5 font-bold text-purple-700">生产调优配置 (Optimized Setup)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">高并发连接复用</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">每次请求临时建连 (FD 迅速耗尽)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">Singleton gRPC 长期通道复用</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">P99 延迟抖动</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">受 JVM 频繁 Full GC 严重干扰</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">ZGC / G1 调优后 P99 稳定在 &lt; 8ms</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 37 -->
+                    <div class="p-2 rounded-xl bg-purple-50/80 border border-purple-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-purple-900 block"><i class="fa-solid fa-forward text-purple-600 mr-1"></i> 进入可观测性与监控 (To Slide 37)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            性能压测与调优已掌握。<strong>如何在生产环境中通过 Prometheus 与 Micrometer 监控向量微服务的核心指标？</strong> 让我们进入下一页 Slide 37！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">36</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[90.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="35.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">生产级性能压测与调优：ANN-Benchmarks 与内存配额</span>
+            <a href="37.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="35.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="37.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员掌握在 Spring Boot 环境下如何使用 ANN-Benchmarks 进行基准压测与参数调优：</span>
+                    “向学员做性能压测与调优剖析：<br/>
+                    1. **ANN-Benchmarks 帕累托前沿（左侧核心）**：<br/>
+                    - 压测绝对不是盲目追求 100% 召回。通过 ANN-Benchmarks 绘制 Recall vs. QPS 曲线，找到业务 SLA 的最优拐点；<br/>
+                    2. **JVM 堆内外内存与 gRPC 优化（右侧核心）**：<br/>
+                    - 向量微服务是内存与网络密集型应用。必须合理配置 JVM 堆大小（避免频繁 Full GC 引发 gRPC 超时）并严格复用 gRPC 客户端长连接通道。<br/>
+                    3. **引出下文 Slide 37**：压测调优完成。**如何在生产环境中通过 Prometheus 与 Micrometer 监控向量微服务的核心指标？** 让我们进入下一页 Slide 37！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '37.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '35.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

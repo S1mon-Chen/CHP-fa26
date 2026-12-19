@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 19 - Milvus 存储与计算分离设计：Pulsar/Kafka 消息流 + 对象存储 (MinIO/S3) + Segment 生命周期</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-database text-indigo-600"></i>
+                <span>Part 03 · 云原生向量数据库架构：Milvus vs. Pinecone</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Milvus 存储与计算分离设计：Pulsar/Kafka 消息流 + 对象存储 (MinIO/S3) + Segment 生命周期
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Milvus Storage Architecture: Log-as-Data Backbone, Binlog Hierarchy (Insert/Stats/Delta), Segment State Machine &amp; Stream-Batch Hybrid Engine
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Log-as-Data Storage Backbone & 3 Binlog Types -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-hard-drive text-indigo-600"></i>
+                        存算分离物理底座与三大 Binlog 存储体系
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Storage Plane</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Milvus 2.x 计算节点不挂载任何有状态本地磁盘，状态完全由<strong>分布式流通道 (Pulsar/Kafka)</strong> 与<strong>高吞吐对象存储 (MinIO/S3)</strong> 承载：
+                    </p>
+
+                    <!-- Storage Plane Breakdown Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-layer-group mr-1"></i> 双层物理持久化解耦模型：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Dual-Layer Storage</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1.5 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                                <strong class="text-cyan-300 font-mono block"><i class="fa-solid fa-stream mr-1"></i> 1. 分布式 WAL 流通道</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    由 Apache Pulsar / Kafka / RocksMQ 承载。作为全集群唯一的数据真理来源（Single Source of Truth），提供纳秒级无锁追加。
+                                </p>
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block"><i class="fa-solid fa-cloud mr-1"></i> 2. 对象存储持久化底座</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    由 MinIO / AWS S3 / GCS 承载。海量数据按 <strong>Segment（数据段）</strong> 封装为列存 Binlog 文件，享受极低成本与无限扩展。
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 3 Binlogs Hierarchy Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-file-code text-indigo-600"></i> Segment 内部三大物理 Binlog 格式标准
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">Binlog Layout</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                                <span class="px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 font-mono text-[7px] font-bold shrink-0">Insert</span>
+                                <div class="text-slate-600 leading-tight">
+                                    <strong>Insert Binlog</strong>: 存放原始高维浮点向量数据与标量字段（以紧凑二进制/Parquet 列存打包，每个字段独立文件）。
+                                </div>
+                            </div>
+                            <div class="p-1 rounded bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                                <span class="px-1 py-0.2 rounded bg-cyan-50 text-cyan-700 font-mono text-[7px] font-bold shrink-0">Stats</span>
+                                <div class="text-slate-600 leading-tight">
+                                    <strong>Stats Binlog</strong>: 包含主键 (PK) 的 <strong>布隆过滤器 (Bloom Filter)</strong> 与统计值（Min/Max/Count），供查询时毫秒级跳过无关 Segment。
+                                </div>
+                            </div>
+                            <div class="p-1 rounded bg-white border border-slate-200 shadow-sm flex items-start gap-1.5">
+                                <span class="px-1 py-0.2 rounded bg-rose-50 text-rose-700 font-mono text-[7px] font-bold shrink-0">Delta</span>
+                                <div class="text-slate-600 leading-tight">
+                                    <strong>Delta Binlog</strong>: 记录该 Segment 中已被删除记录的主键与时间戳（Tombstone 墓碑机制），实现软删除与 MVCC 读过滤。
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-indigo-600 text-xs shrink-0"></i>
+                        <span><strong>架构优势</strong>：对象存储持久化消除了计算节点的数据迁移开销，实现秒级 Node 扩容与零停机冷启动！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Segment Lifecycle State Machine & Stream-Batch Hybrid Search -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-rotate text-accent-cyan"></i>
+                        Segment 物理状态机演进与流批一体混合检索
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Lifecycle &amp; Query</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Milvus 将数据组织为最小调度单元 **Segment（数据段，通常 512MB / 51.2 万条）**，并在状态机中流转演进：
+                    </p>
+
+                    <!-- Segment Lifecycle 5-Step Pipeline -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-timeline mr-1"></i> Segment 五阶段状态流转状态机：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">State Transitions</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-amber-300">1. Growing (内存增量段)</strong>: 在 QueryNode 内存中实时追加，未建高维索引，采用暴力或微型 IVF 扫库</span>
+                                <span class="text-[7px] text-amber-400 font-mono font-bold">内存实时写</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-cyan-300">2. Sealed (冻结封段)</strong>: 容量达阈值（512MB），停止写入，DataNode 准备将其刷盘</span>
+                                <span class="text-[7px] text-cyan-400 font-mono font-bold">写入冻结</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-indigo-300">3. Flushed (持久化落盘)</strong>: DataNode 将数据打包为 Binlogs 写入 S3 对象存储</span>
+                                <span class="text-[7px] text-indigo-400 font-mono font-bold">S3 持久化</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-emerald-300">4. Indexed (已建索历史段)</strong>: IndexNode 拉取原始向量完成 HNSW 建索并写回 S3，QueryNode 加载索引</span>
+                                <span class="text-[7px] text-emerald-400 font-mono font-bold">微秒级图检索</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-purple-300">5. Compacted (压实合并)</strong>: DataNode 异步合并过小 Segment 并清理被标记删除的 Tombstone 脏数据</span>
+                                <span class="text-[7px] text-purple-400 font-mono font-bold">垃圾回收清理</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Stream-Batch Hybrid Search Mechanism Box -->
+                    <div class="p-2 rounded-xl bg-white border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-code-merge text-indigo-600"></i> 流批一体混合查询执行链路 (Hybrid Query Engine)
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">Stream-Batch Hybrid</span>
+                        </div>
+                        <div class="space-y-0.5 text-[7.5px] text-slate-600 font-sans leading-tight">
+                            <p>• <strong>并发检索两路开花</strong>：QueryNode 接收查询时，同时并发扫描内存中的 <strong>Growing Segment（增量实时流）</strong> 与已加载的 <strong>Indexed Segment（历史大盘）</strong>；</p>
+                            <p>• <strong>合并扣减 Delta</strong>：各路检索根据 Delta Binlog 剔除已被删除的无效 ID，在 QueryNode 本地归并生成局部 Top-K，Proxy 汇总全局 Top-K 返回客户端！</p>
+                        </div>
+                    </div>
+
+                    <!-- Transition to Slide 20 -->
+                    <div class="p-2 rounded-xl bg-indigo-50/80 border border-indigo-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-indigo-900 block"><i class="fa-solid fa-forward text-indigo-600 mr-1"></i> 对标商业闭源代表：Pinecone Serverless (To Slide 20)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            Milvus 2.x 的存算分离与 Segment 物理模型已全景呈现。<strong>商业向量数据库标杆 Pinecone 是如何实现无服务器 (Serverless) 架构、元数据感知路由与零冷启动计算的？</strong> 让我们进入下一页 Slide 20！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">19</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[47.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="18.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Milvus 存算分离与 Segment 生命周期</span>
+            <a href="20.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="18.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="20.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员理解 Milvus 2.x 存算分离底层物理架构与 Segment 生命周期：</span>
+                    “向学员做深度存储底层与流批一体检索剖析：<br/>
+                    1. **为什么必须存算分离？三大 Binlog 体系（左侧核心）**：<br/>
+                    - 计算节点（QueryNode/DataNode/IndexNode）无状态化，完全不存数据；<br/>
+                    - 写入靠 **消息流 (Pulsar/Kafka/WAL)** 保证零丢失，持久化全部下沉至 **S3/MinIO 对象存储**；<br/>
+                    - **三大 Binlog**：`Insert Binlog`（向量与标量列存数据）、`Stats Binlog`（主键 Bloom Filter 快速粗筛跳过）、`Delta Binlog`（Tombstone 墓碑删除记录）。<br/>
+                    2. **Segment 五阶段状态机（右侧重点）**：<br/>
+                    - **Growing**：内存可写段，订阅实时增量流，无索引暴力查；<br/>
+                    - **Sealed**：达到 512MB 阈值，冻结写入；<br/>
+                    - **Flushed**：DataNode 打包落盘 S3；<br/>
+                    - **Indexed**：IndexNode 离线异步建好 HNSW/IVF 索引并存回 S3；<br/>
+                    - **Compacted**：合并小文件与清理物理被删数据。<br/>
+                    3. **流批一体混合查询链路**：<br/>
+                    - QueryNode 接收请求时，同时并发检索 **内存实时 Growing 段** 与 **S3 加载的 Indexed 历史段**，结合 Delta 过滤被删除向量后归并返回，兼顾实时写可见性与历史高维微秒级检索！<br/>
+                    4. **引出下文 Slide 20**：开源的存算分离学明白了。**在商业闭源领域，Pinecone 是如何设计其著名的 Serverless 架构实现秒级按需拉起与极低成本冷启动的？** 让我们进入下一页 Slide 20！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '20.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '18.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

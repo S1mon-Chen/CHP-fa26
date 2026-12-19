@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 06 - 近似最近邻检索 (ANN) 理论范式：召回率 (Recall@K) vs. 吞吐 (QPS) vs. 延迟三元悖论</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-scale-balanced text-vector-600"></i>
+                <span>Part 01 · 向量表征与高维几何物理基石</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                近似最近邻检索 (ANN) 理论范式：召回率 (Recall@K) vs. 吞吐 (QPS) vs. 延迟三元悖论
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                ANN Paradigm: $\epsilon$-ANN Mathematical Formulation, Recall@K Evaluation &amp; The Impossible Trilemma (Recall-Latency-Cost)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: ANN Mathematical Formalism & Recall Metrics -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-square-root-variable text-vector-600"></i>
+                        ANN 数学形式化定义与精确度量基准
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">Mathematical Formulation</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        由于维度灾难与内存带宽物理墙，工业界放弃<strong>绝对精确 KNN</strong>，转向<strong>近似最近邻检索（Approximate Nearest Neighbor · ANN）</strong>：
+                    </p>
+
+                    <!-- Mathematical Formulation Box 1: epsilon-ANN -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-bullseye mr-1"></i> 1. $\epsilon$-近似最近邻检索公理 ($\epsilon$-ANN Definition)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Error Bound</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            设真实最近邻为 $\vec{v}^* \in \mathcal{S}$，对于给定容忍误差 $\epsilon > 0$，算法返回的点 $\vec{v} \in \mathcal{S}$ 满足：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{dist}(\vec{q}, \vec{v}) \le (1 + \epsilon) \cdot \text{dist}(\vec{q}, \vec{v}^*)$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>核心思想</strong>：允许算法返回与真实最近邻距离相差在 $(1+\epsilon)$ 倍以内的点，以换取搜索空间的指数级剪枝！
+                        </p>
+                    </div>
+
+                    <!-- Mathematical Formulation Box 2: Recall@K Metric -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-list-check mr-1"></i> 2. 召回率评测标准 (Recall@K Formulation)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Industry Benchmark</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            设 $\mathcal{R}_{\text{ANN}}(\vec{q}, K)$ 为算法返回的 Top-K 结果集，$\mathcal{R}_{\text{KNN}}(\vec{q}, K)$ 为暴力全扫获得的真实基准：
+                        </p>
+                        <div class="text-center text-cyan-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{Recall@K} = \frac{|\mathcal{R}_{\text{ANN}}(\vec{q}, K) \cap \mathcal{R}_{\text{KNN}}(\vec{q}, K)|}{K} \times 100\%$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>工业金标准</strong>：在生产 GenAI/RAG 系统中，通常要求 $\text{Recall@10} \ge \mathbf{95\%\sim 99\%}$，即可满足下游大模型高质量生成！
+                        </p>
+                    </div>
+
+                    <!-- 1% Trade-off Value Philosophy Box -->
+                    <div class="p-2 rounded-xl bg-slate-50 border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-brain text-indigo-600"></i> 为什么牺牲 1% 召回率换来 1000 倍吞吐是极度经济的？
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">1% Philosophy</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            • <strong>表征天然带噪</strong>：上游 Embedding 模型本身存在微小语义漂移，第 1 名与第 2 名在语义上没有绝对质的差异。<br/>
+                            • <strong>下游二次容错</strong>：RAG 召回后通常接 Cross-Encoder 精排（Reranker），微小的候选扰动对最终结果几乎无损！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>范式跃迁</strong>：ANN 绝非“粗制滥造的妥协”，而是结合高维统计特性与硬件极限的<strong>最优工程帕累托解</strong>！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: The ANN Trilemma & Physical Efficiency Equation -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-shapes text-accent-indigo"></i>
+                        向量检索“不可能三元三角”与帕累托前沿
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Trade-off Trilemma</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在系统物理设计中，ANN 索引永远受制于<strong>精度、延迟与资源成本</strong>三者间的相互约束：
+                    </p>
+
+                    <!-- The Trilemma 3-Pillar Card Grid -->
+                    <div class="grid grid-cols-3 gap-1.5 font-mono text-[8px]">
+                        <!-- Pillar 1: Accuracy -->
+                        <div class="p-2 rounded-xl bg-white border border-emerald-200 shadow-sm flex flex-col justify-between">
+                            <div>
+                                <div class="font-bold text-emerald-900 border-b border-emerald-100 pb-0.5 flex items-center gap-1">
+                                    <i class="fa-solid fa-bullseye text-emerald-600"></i> 高精度 (Recall)
+                                </div>
+                                <p class="text-[7.5px] text-slate-600 font-sans mt-1">
+                                    追求 $\text{Recall@K} \ge 99\%$，逼近绝对 KNN。
+                                </p>
+                            </div>
+                            <span class="mt-1 text-[7px] bg-emerald-50 text-emerald-700 px-1 py-0.2 rounded font-mono">代价: 内存/计算量大</span>
+                        </div>
+
+                        <!-- Pillar 2: Low Latency / High QPS -->
+                        <div class="p-2 rounded-xl bg-white border border-cyan-200 shadow-sm flex flex-col justify-between">
+                            <div>
+                                <div class="font-bold text-cyan-900 border-b border-cyan-100 pb-0.5 flex items-center gap-1">
+                                    <i class="fa-solid fa-bolt text-cyan-600"></i> 低延迟高吞吐
+                                </div>
+                                <p class="text-[7.5px] text-slate-600 font-sans mt-1">
+                                    要求 $\text{P99} < 5\text{ms}$，单机吞吐数万 QPS。
+                                </p>
+                            </div>
+                            <span class="mt-1 text-[7px] bg-cyan-50 text-cyan-700 px-1 py-0.2 rounded font-mono">代价: 需全部驻留 RAM</span>
+                        </div>
+
+                        <!-- Pillar 3: Low Memory / Storage Cost -->
+                        <div class="p-2 rounded-xl bg-white border border-purple-200 shadow-sm flex flex-col justify-between">
+                            <div>
+                                <div class="font-bold text-purple-900 border-b border-purple-100 pb-0.5 flex items-center gap-1">
+                                    <i class="fa-solid fa-hard-drive text-purple-600"></i> 低内存存储成本
+                                </div>
+                                <p class="text-[7.5px] text-slate-600 font-sans mt-1">
+                                    压缩向量为 1-bit/8-bit 或落盘 DiskANN。
+                                </p>
+                            </div>
+                            <span class="mt-1 text-[7px] bg-purple-50 text-purple-700 px-1 py-0.2 rounded font-mono">代价: 召回率略微下降</span>
+                        </div>
+                    </div>
+
+                    <!-- Trilemma Conflict Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8.5px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">设计目标倾向</th>
+                                    <th class="p-1 font-bold text-emerald-700">满足的两项</th>
+                                    <th class="p-1 font-bold text-rose-700">被迫牺牲的一项</th>
+                                    <th class="p-1 font-bold text-slate-700">对应工业级索引方案</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[8px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">极限精度 + 极限延迟</td>
+                                    <td class="p-1 text-emerald-700 font-bold">高 Recall + 低延迟</td>
+                                    <td class="p-1 text-rose-600 font-bold">内存成本暴增 ($2\times\sim 3\times$)</td>
+                                    <td class="p-1 text-indigo-700 font-sans font-bold">全内存 HNSW 图索引</td>
+                                </tr>
+                                <tr class="bg-vector-50/40">
+                                    <td class="p-1 font-bold text-slate-800 font-sans">低成本 + 高吞吐</td>
+                                    <td class="p-1 text-emerald-700 font-bold">低延迟 + 低内存</td>
+                                    <td class="p-1 text-rose-600 font-bold">牺牲部分精度 ($85\%\sim 92\%$)</td>
+                                    <td class="p-1 text-cyan-700 font-sans font-bold">IVF-PQ / SQ8 乘积量化</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">低成本 + 极限精度</td>
+                                    <td class="p-1 text-emerald-700 font-bold">高 Recall + 低内存</td>
+                                    <td class="p-1 text-rose-600 font-bold">I/O 延迟增加 ($10\sim 30\text{ms}$)</td>
+                                    <td class="p-1 text-purple-700 font-sans font-bold">DiskANN 固态硬盘流式索引</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Core Efficiency Axiom Box -->
+                    <div class="p-2.5 bg-slate-900 rounded-xl font-mono text-[8.5px] text-slate-300 border border-slate-800 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-vector-600"></div>
+                        <div class="text-cyan-300 font-bold mb-0.5 flex items-center justify-between">
+                            <span><i class="fa-solid fa-chart-line mr-1"></i> ANN 算法物理效能综合方程 (ANN Efficiency Metric)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Pareto Optimal</span>
+                        </div>
+                        <p class="leading-relaxed text-[8px] text-center text-emerald-300 py-0.5">
+                            $$\text{ANN Efficiency} = \frac{\text{Recall@K} \times \text{Query Throughput (QPS)}}{\text{Latency}_{\text{P99}} \times \text{Memory Footprint (Bytes/Vec)}}$$
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 7 -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 索引流派全景探索 (To Slide 7)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            明确了 ANN 的三元悖论。<strong>在算法层面，科学家们发明了哪些精妙的索引结构（树、量化、图与哈希）来实现这一帕累托最优平衡？</strong> 让我们进入下一页 Slide 7！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">06</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[15.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="5.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">近似最近邻检索 (ANN) 理论范式与三元悖论</span>
+            <a href="7.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="5.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="7.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员理解从精确检索走向 ANN 近似检索的必然性与三元权衡：</span>
+                    “向学员做深度 ANN 范式与三元悖论剖析：<br/>
+                    1. **从精确 KNN 到 ANN 近似检索的范式跃迁（左侧核心）**：<br/>
+                    - 在 Slide 5 中我们看到了，在千万级 1536 维向量下，暴力精确扫描单次查询需要 600ms 以上，彻底撞上内存带宽墙；<br/>
+                    - **$\epsilon$-ANN 的数学本质**：允许算法返回与真实最近邻距离相差在 $(1+\epsilon)$ 倍以内的点。通过这一微小的精度让步，算法可以对高维搜索空间进行指数级剪枝！<br/>
+                    - **为什么损失 1%~2% 召回率在 GenAI 场景是极度划算的？**：因为 Embedding 模型本身就有语义泛化方差，Top-1 和 Top-2 之间没有绝对的好坏之分。而且在实际工程中，后面通常接一个 Cross-Encoder Reranker（精排模型）进行二次对齐，因此牺牲 1% 换取 1000 倍吞吐是极其划算的工程交易！<br/>
+                    2. **向量检索的‘不可能三角’（右侧核心）**：<br/>
+                    - **高召回率 (Recall $\ge 99\%$)**、**低延迟/高吞吐 (P99 $<5\text{ms}$)** 与 **低内存成本 (Bytes/Vector)** 三者不可兼得；<br/>
+                    - **全内存 HNSW 图索引**：选了高召回和低延迟，但代价是每条向量不仅要存 1536d FP32（6KB），还要额外存几十条邻居指针（2KB~4KB），内存成本极高；<br/>
+                    - **IVF-PQ 乘积量化**：选了低延迟和低内存（向量压到几百字节），但召回率略微降到 90% 左右；<br/>
+                    - **DiskANN**：选了高召回和低内存（把图和向量放到 NVMe SSD 上），但由于有 SSD I/O，延迟会上升到 10~20ms。<br/>
+                    3. **引出下文 Slide 7**：三元悖论确立了选型的物理边界。**在接下来的算法探索中，工业界具体衍生出了哪些四大高维索引流派（树、量化、图、哈希）？** 让我们翻到下一页 Slide 7！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '7.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '5.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 33 - Java/Spring Boot 生态集成实战：Milvus Java SDK 引入与客户端单例连接池管理 (Milvus Java SDK Integration)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-brands fa-java text-purple-600"></i>
+                <span>Part 05 · Spring Boot 生产级实战、参数调优与监控 (Part 05 开篇)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Java/Spring Boot 生态集成实战：Milvus Java SDK 引入与客户端单例连接池管理
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Spring Boot Integration: Milvus Java SDK (io.milvus:milvus-sdk-java), ConnectParam Singleton Bean, gRPC Connection Pool &amp; Graceful Shutdown
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Maven Dependency & MilvusClient Singleton Config -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-code text-purple-600"></i>
+                        Maven 依赖引入与 MilvusClient 客户端单例 Bean 配置
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 font-mono text-[10px] font-bold">Milvus SDK &amp; Bean</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在企业级微服务中集成 Milvus 向量数据库，首先在 <code>pom.xml</code> 中引入官方 Java SDK 依赖，并通过 Spring <code>@Configuration</code> 托管 gRPC 客户端连接池：
+                    </p>
+
+                    <!-- Maven Dependency Snippet Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8px] text-slate-300 space-y-1">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-cube mr-1"></i> pom.xml 官方 SDK 依赖引入：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            &lt;dependency&gt;<br/>
+                            &nbsp;&nbsp;&lt;groupId&gt;io.milvus&lt;/groupId&gt;<br/>
+                            &nbsp;&nbsp;&lt;artifactId&gt;<span class="text-emerald-300">milvus-sdk-java</span>&lt;/artifactId&gt;<br/>
+                            &nbsp;&nbsp;&lt;version&gt;<span class="text-amber-300">2.3.x</span>&lt;/version&gt;<br/>
+                            &lt;/dependency&gt;
+                        </p>
+                    </div>
+
+                    <!-- MilvusConfig Bean Snippet Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[7.5px] text-slate-300 space-y-1">
+                        <div class="text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-gear mr-1"></i> MilvusConfig.java 单例连接池配置：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            <span class="text-indigo-400 font-bold">@Configuration</span><br/>
+                            <span class="text-indigo-400 font-bold">public class</span> <span class="text-cyan-300">MilvusConfig</span> {<br/>
+                            &nbsp;&nbsp;<span class="text-purple-400 font-bold">@Bean(destroyMethod = "close")</span><br/>
+                            &nbsp;&nbsp;<span class="text-indigo-400 font-bold">public</span> MilvusServiceClient <span class="text-amber-300">milvusClient</span>() {<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;ConnectParam param = ConnectParam.newBuilder()<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.withHost(<span class="text-emerald-300">"milvus.cluster.local"</span>)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.withPort(<span class="text-purple-300">19530</span>)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.withAuthorization(<span class="text-emerald-300">"root"</span>, <span class="text-emerald-300">"Milvus"</span>)<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;.build();<br/>
+                            &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-indigo-400 font-bold">return new</span> MilvusServiceClient(param);<br/>
+                            &nbsp;&nbsp;}<br/>
+                            }
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-purple-600 text-xs shrink-0"></i>
+                        <span><strong>工程要点</strong>：MilvusServiceClient 底层基于 gRPC 多路复用通道，在 Spring Boot 中必须配置为单例（Singleton Bean）共享复用！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Lifecycle Management, Thread Safety & Transition to Slide 34 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-shield-heart text-accent-cyan"></i>
+                        gRPC 连接池线程安全与优雅停机销毁
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Lifecycle &amp; Safety</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在多线程高并发微服务调用中，正确管理 Milvus 客户端的线程安全性与停机销毁至关重要：
+                    </p>
+
+                    <!-- Thread Safety & Graceful Shutdown Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> gRPC 客户端线程安全与优雅停机规范：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Thread-Safe</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-cyan-300 font-mono">1. 线程安全性 (Thread Safety)</strong>: 
+                                <code>MilvusServiceClient</code> 内部封装了 gRPC 异步 Stub 与连接池，<strong>完全线程安全</strong>，可供上百个 Tomcat / 虚拟线程并发调用。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. 优雅停机销毁 (Graceful Shutdown)</strong>: 
+                                声明 <code>@Bean(destroyMethod = "close")</code> 或通过 <code>@PreDestroy</code> 显式调用 <code>client.close()</code>，确保 gRPC 闲置连接与未完成的 RPC 正常排空断开。
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Comparison Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-purple-50 text-purple-950 border-b border-purple-100">
+                                    <th class="p-1.5 font-bold">连接管理维度</th>
+                                    <th class="p-1.5 font-bold text-rose-700">错误做法 (每次请求新建 Client)</th>
+                                    <th class="p-1.5 font-bold text-purple-700">正确做法 (Spring Singleton 连接池)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">gRPC 握手开销</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">极高（每个请求重复建连握手，耗时数毫秒）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">极低（长连接复用，零握手开销）</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">文件描述符 (FD) 泄漏</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">严重（频繁建连未及时释放导致 FD 耗尽）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">无泄漏（长连接稳定维持数个 Socket）</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">生产并发支撑 (QPS)</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">极低（迅速触碰系统连接数上限）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans"><strong>极高（完美支撑数万高并发 QPS）</strong></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 34 -->
+                    <div class="p-2 rounded-xl bg-purple-50/80 border border-purple-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-purple-900 block"><i class="fa-solid fa-forward text-purple-600 mr-1"></i> 编写声明式 Schema 与数据写入 (To Slide 34)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            Milvus 客户端单例连接已建立。<strong>如何在 Spring Boot 中通过 Java SDK 编写声明式 Schema、定义 Collection 并完成高效的批量向量写入？</strong> 让我们进入下一页 Slide 34！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">33</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[82.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="32.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Spring Boot 实战：Milvus Java SDK 引入与单例连接池</span>
+            <a href="34.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="32.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="34.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员掌握如何在 Spring Boot 中通过 Milvus Java SDK 安全管理 gRPC 客户端单例连接池：</span>
+                    “向学员做 Java SDK 实战与架构剖析：<br/>
+                    1. **进入 Part 05 Spring Boot 生产级实战篇**：<br/>
+                    - 理论、分布式底座、混合召回和 Agent 长期记忆全讲完了。接下来，我们正式跨入第 8 讲的压轴篇章——**Part 05：Spring Boot 生产级实战、参数调优与监控**；<br/>
+                    2. **Maven 依赖与单例连接池（左侧核心）**：<br/>
+                    - 引入官方 `milvus-sdk-java` 依赖；<br/>
+                    - **为什么必须是单例？**：`MilvusServiceClient` 底层是 gRPC 客户端，通过多路复用长连接与 Milvus Proxy 通信。如果在每个 Service 方法里 `new MilvusServiceClient()`，每次请求都要重新握手建连，不仅延迟暴增，还会导致文件描述符（FD）瞬间耗尽！必须托管为 Spring Singleton Bean。<br/>
+                    3. **线程安全与优雅停机（右侧核心）**：<br/>
+                    - `MilvusServiceClient` 是完全线程安全的，支持上百个 Tomcat 线程或虚拟线程并发调用；<br/>
+                    - 配置 `@Bean(destroyMethod = "close")`，确保微服务在优雅停机（Graceful Shutdown）时自动断开 gRPC 长连接。<br/>
+                    4. **引出下文 Slide 34**：连接池搞定了。**如何在 Spring Boot 中通过 Java SDK 定义声明式 Schema、创建 Collection 并完成高效的批量向量写入？** 让我们进入下一页 Slide 34！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '34.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '32.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

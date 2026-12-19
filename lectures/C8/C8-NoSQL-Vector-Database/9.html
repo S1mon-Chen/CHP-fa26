@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 09 - 倒排文件量化索引 (IVF-Flat / IVF-PQ)：Voronoi 空间划分与聚类质心探测 (Inverted File Indexing)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-microchip text-vector-600"></i>
+                <span>Part 02 · 核心高维索引算法与量化压缩内核 (Part 02 开篇)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                倒排文件量化索引 (IVF-Flat / IVF-PQ)：Voronoi 空间划分与聚类质心探测
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Inverted File Indexing (IVF): K-Means Voronoi Diagram Partitioning, Centroid Probing, Inverted Lists &amp; nlist/nprobe Trade-offs
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Voronoi Geometry & Inverted List Architecture -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-diagram-project text-vector-600"></i>
+                        Voronoi 细胞几何划分与倒排列表结构 (Inverted Lists)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">Voronoi Partitioning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        **倒排文件索引 (Inverted File Index · IVF)** 借鉴了搜索引擎的倒排链表思想，通过聚类将高维连续空间离散化为多个 **Voronoi 空间单元**：
+                    </p>
+
+                    <!-- Voronoi Mathematical Formulation Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-shapes mr-1"></i> 1. 离线聚类与 Voronoi 细胞划分 (K-Means Clustering)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Offline Training</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            在索引训练阶段，利用 K-Means 在数据集上训练出 $K = \text{nlist}$ 个聚类质心 $\vec{c}_1, \vec{c}_2, \dots, \vec{c}_K \in \mathbb{R}^D$。空间中任意点 $\vec{v}$ 归属于其欧氏距离最近的质心 Voronoi 细胞：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\mathcal{V}(\vec{c}_i) = \left\{ \vec{v} \in \mathbb{R}^D \;\middle|\; \|\vec{v} - \vec{c}_i\|_2 \le \|\vec{v} - \vec{c}_j\|_2, \; \forall j \ne i \right\}$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>倒排列表构造</strong>：每个质心 $\vec{c}_i$ 对应一个**倒排列表 (Inverted List / Bucket)**，记录归属于该单元的所有向量 ID 及其原始向量或量化编码。
+                        </p>
+                    </div>
+
+                    <!-- Comparison Box: IVF-Flat vs. IVF-PQ -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-code-compare mr-1"></i> 2. 倒排桶存储变体：IVF-Flat vs. IVF-PQ</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Storage Variants</span>
+                        </div>
+                        
+                        <div class="grid grid-cols-2 gap-1.5 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-slate-800/90 border border-slate-700 space-y-0.5">
+                                <strong class="text-cyan-300 font-mono block">IVF-Flat (无损倒排)</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    倒排桶内保存<strong>未压缩的原始 FP32 向量</strong>。点查时在选定桶内执行精确距离计算，召回率高（$>95\%$），但无法降低内存开销。
+                                </p>
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-800/90 border border-slate-700 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block">IVF-PQ (乘积量化倒排)</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    倒排桶内仅保存<strong>向量相对于质心的残差 PQ 压缩编码 (Codebook ID)</strong>。内存压缩 $16\times \sim 32\times$，支撑百亿级上云！
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>剪枝本质</strong>：将全库 $N$ 个向量的暴力扫描，骤降为仅探查少数几个 Voronoi 倒排桶！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Online Centroid Probing & nlist/nprobe Trade-off Matrix -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-compass text-accent-indigo"></i>
+                        在线质心探测路由 (Centroid Probing) 与参数调优
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Query Routing</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当用户发起 Query 向量 $\vec{q}$ 检索时，IVF 索引经历**粗筛质心定位与细筛桶内扫描**两阶段：
+                    </p>
+
+                    <!-- Online Query Routing Pipeline -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-route mr-1"></i> 在线检索 2 阶段路由时序 (Two-Stage Routing)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Two-Stage Pipeline</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-amber-300">Phase 1 · 粗筛路由 (Coarse Search)</strong>: 计算 $\vec{q}$ 与全部 $\text{nlist}$ 个质心的距离，选出最近的 $\mathbf{nprobe}$ 个质心桶</span>
+                                <span class="text-[7px] text-amber-400 font-mono font-bold">剪枝 99%+</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-emerald-300">Phase 2 · 细筛扫描 (Fine Scan)</strong>: 仅遍历这 $\text{nprobe}$ 个桶内挂载的候选向量，计算距离并维护 Top-K 堆</span>
+                                <span class="text-[7px] text-emerald-400 font-mono font-bold">极速比对</span>
+                            </div>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>边界遗漏现象 (Boundary Loss)</strong>：若目标真实最近邻靠近 Voronoi 细胞边界，仅探查 1 个桶可能发生漏召回。必须增大 $\text{nprobe} > 1$ 探查相邻单元以保障 Recall！
+                        </p>
+                    </div>
+
+                    <!-- Hyperparameter Tuning Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">超参数</th>
+                                    <th class="p-1 font-bold text-indigo-700">推荐经验公式 / 常用值</th>
+                                    <th class="p-1 font-bold text-vector-700">对延迟与吞吐的影响</th>
+                                    <th class="p-1 font-bold text-emerald-700">对召回率的影响</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans"><code>nlist</code> (质心数)</td>
+                                    <td class="p-1 text-slate-600">$4\sqrt{N} \sim 16\sqrt{N}$ (如 4096)</td>
+                                    <td class="p-1 text-slate-600 font-sans">越大建索越慢，单桶向量越少</td>
+                                    <td class="p-1 text-slate-600 font-sans">细胞越细密，聚类误差越小</td>
+                                </tr>
+                                <tr class="bg-vector-50/40">
+                                    <td class="p-1 font-bold text-slate-800 font-sans"><code>nprobe</code> (探查桶)</td>
+                                    <td class="p-1 text-cyan-700 font-bold">$1\% \sim 5\% \times \text{nlist}$ (如 16~64)</td>
+                                    <td class="p-1 text-rose-600 font-bold font-sans">越大耗时线性增加，QPS 下降</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">越高召回率越接近 100%</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 10 -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 深入量化压缩内核 (To Slide 10)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            IVF 空间划分解决了候选集粗筛剪枝。<strong>在倒排桶内部，算法科学家是如何通过乘积量化 (PQ)、子空间正交聚类与非对称查表 (ADC) 实现 32 倍极致内存压缩与零浮点乘法计算的？</strong> 让我们进入下一页 Slide 10！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">09</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[22.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="8.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">倒排文件量化索引 (IVF-Flat / IVF-PQ)</span>
+            <a href="10.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="8.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="10.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员理解倒排文件索引 (IVF) 的空间划分哲学与剪枝机制：</span>
+                    “向学员做深度算法与路由时序剖析：<br/>
+                    1. **进入 Part 02 开篇**：在前 8 页中，我们筑牢了高维几何的物理基石。从这一页 Slide 09 开始，我们将真正推开高维索引算法的内核大门！第一站就是经典的 **倒排文件索引（Inverted File · IVF）**；<br/>
+                    2. **Voronoi 空间划分（左侧核心）**：<br/>
+                    - **类比搜索引擎**：传统搜索引擎是词（Term）映射到文档列表（DocIDs）。向量索引中，我们将高维空间用 K-Means 聚类出 $\text{nlist}$ 个质心（Centroids），每个质心统领一个 Voronoi 细胞单元，质心 ID 映射到落入该单元的所有向量，形成**倒排桶（Inverted Lists）**；<br/>
+                    - **IVF-Flat vs. IVF-PQ**：如果桶内存放原始 FP32 向量就是 IVF-Flat（高精度但占内存）；如果存放量化编码就是 IVF-PQ（压缩 16~32 倍）。<br/>
+                    3. **在线查询路由与超参数权衡（右侧重点）**：<br/>
+                    - **两阶段检索**：粗筛阶段算 Query 与 $\text{nlist}$ 个质心的距离，挑出最近的 $\text{nprobe}$ 个桶；细筛阶段只扫这几个桶内的候选点，直接剪掉 $99\%$ 的无关计算；<br/>
+                    - **边界遗漏与 `nprobe` 调优**：如果目标点刚好在两个细胞交界处，只搜 1 个桶容易漏掉最近邻。增大 `nprobe` 能大幅提高召回率，但会成比例增加扫描时间，生产通常取 $\text{nprobe} = 16 \sim 64$；<br/>
+                    - `nlist` 通常按 $4\sqrt{N} \sim 16\sqrt{N}$ 设定（例如 100 万数据设为 4096）。<br/>
+                    4. **引出下文 Slide 10**：粗筛剪枝搞定了，桶内如果存原始向量依然很耗内存。**算法科学家是如何通过乘积量化（Product Quantization · PQ）将向量切分压缩成几百字节并实现非对称查表（ADC）的？** 让我们进入下一页 Slide 10！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '10.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '8.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

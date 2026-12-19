@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 26 - 混合多路召回引擎架构：Dense + Sparse 双路并发召回全景链路 (Hybrid Retrieval Pipeline)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-code-merge text-purple-600"></i>
+                <span>Part 04 · AI 智能检索与多模态混合召回架构</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                混合多路召回引擎架构：Dense + Sparse 双路并发召回全景链路
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Hybrid Multi-Path Retrieval Pipeline: Concurrent Execution, Asynchronous RPC Fan-out, Result Set Union &amp; Deduplication
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Concurrent Fan-out Architecture -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-network-wired text-purple-600"></i>
+                        端到端双路并发扇出 (Concurrent Fan-out) 执行拓扑
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 font-mono text-[10px] font-bold">Concurrent Fan-out</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在企业级 RAG 检索网关中，单一通道无法兼顾大意泛化与精准命中。<strong>混合多路并发召回架构</strong>通过异步 RPC 扇出实现双路并行：
+                    </p>
+
+                    <!-- Pipeline Architecture Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-stream mr-1"></i> 混合多路并发召回全景链路时序：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Dual-Path Pipeline</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-cyan-300 font-mono">1. Query Parsing &amp; Tokenization</strong>: 用户输入 Query，网关（Gateway）同步分发至稠密嵌入编码器（如 OpenAI/BGE）与稀疏特征分词器（BM25/SPLADE）。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. Asynchronous Fan-out RPC</strong>: 网关通过 gRPC 异步并发向向量数据库发起两个独立请求：
+                                <div class="pl-2 pt-0.5 space-y-0.5 text-slate-300">
+                                    • <strong>Path A (Dense)</strong>：HNSW 图 ANN 检索（召回 Top-$K_1$, 如 100）；<br/>
+                                    • <strong>Path B (Sparse)</strong>：高维词法倒排索引检索（召回 Top-$K_2$, 如 100）。
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Union & Deduplication Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-[8.5px] space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-200 pb-0.5">
+                            <span class="text-purple-900 flex items-center gap-1">
+                                <i class="fa-solid fa-object-ungroup text-purple-600"></i> 候选集归并去重 (Union &amp; Deduplication)
+                            </span>
+                            <span class="text-[7.5px] bg-purple-100 text-purple-800 px-1 py-0.2 rounded font-sans font-bold">Set Operations</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-600 font-sans leading-relaxed">
+                            当两路异步 RPC 返回后，网关利用主键 ID（DocID）进行<strong>并集归并与高效去重</strong>。若同一文档同时在 Dense 和 Sparse 中被召回，则将其两路排名送入下一阶段的<strong>融合排序（RRF / Cross-Encoder）</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-purple-600 text-xs shrink-0"></i>
+                        <span><strong>架构红利</strong>：异步并发扇出将双路检索的总体延迟严格控制在单路最长耗时内（$\le 15\text{ms}$）！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Implementation Challenges & Transition to Slide 27 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-scale-balanced text-accent-indigo"></i>
+                        异构分数归一化痛点与向 Slide 27 融合排序的过渡
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Score Normalization</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        混合检索面临的核心工程挑战在于：<strong>稠密向量相似度分数（如余弦 $0.7 \sim 0.95$）与稀疏词法 BM25 分数（可高达数十甚至上百）分布完全异构</strong>，无法直接相加：
+                    </p>
+
+                    <!-- Heterogeneous Scores Problem Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-rose-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-triangle-exclamation mr-1"></i> 异构分数直接加权的灾难 (Score Incompatibility)：</span>
+                            <span class="text-[7.5px] bg-rose-900/60 text-rose-300 px-1 py-0.2 rounded font-sans">Scale Mismatch</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            若直接计算 $\text{Score} = w_1 \cdot \text{Cosine} + w_2 \cdot \text{BM25}$，由于 BM25 分数数值范围远大于余弦相似度，<strong>搜索结果将被词法匹配完全主导，语义泛化通道形同虚设！</strong>
+                        </p>
+                    </div>
+
+                    <!-- Matrix Table: Single-Path vs Hybrid Pipeline -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-purple-50 text-purple-950 border-b border-purple-100">
+                                    <th class="p-1.5 font-bold">检索架构维度</th>
+                                    <th class="p-1.5 font-bold text-cyan-700">单一 Dense 语义召回</th>
+                                    <th class="p-1.5 font-bold text-purple-700">Dense + Sparse 混合双路召回</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">专有名词/料号召回</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">极差（易产生语义模糊与幻觉）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">完美（Sparse 词法精确锚定）</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">同义词与意图泛化</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">极强（Transformer 几何对齐）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">极强（Dense 通道兜底保障）</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">工程链路复杂度</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">低（单路向量检索）</td>
+                                    <td class="p-1.5 text-amber-700 font-sans">中高（双路并发、去重与融合）</td>
+                                </tr>
+                                <tr class="bg-purple-50/30">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">企业 RAG 生产达标率</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">约 75% ~ 85%</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans"><strong>高达 98%+ (黄金标准)</strong></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 27 -->
+                    <div class="p-2 rounded-xl bg-purple-50/80 border border-purple-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-purple-900 block"><i class="fa-solid fa-forward text-purple-600 mr-1"></i> 解决异构分数归一化难题 (To Slide 27)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            双路并发召回架构已经建立。<strong>面对 Dense 分数与 Sparse 分数完全异构的数值区间，业界如何通过 RRF（倒数排名融合算法）实现优雅无偏的排名融合？</strong> 让我们进入下一页 Slide 27！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">26</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[65.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="25.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">混合多路召回引擎架构：Dense + Sparse 双路并发召回</span>
+            <a href="27.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="25.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="27.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解现代企业级 RAG 的混合多路并发召回流水线架构设计：</span>
+                    “向学员做深度混合检索流水线与工程架构剖析：<br/>
+                    1. **为什么单一的 Dense 召回还不够？**：<br/>
+                    - 在前几页我们学了 Dense 向量，它抓大放小、擅长语义泛化；但在面对特定料号、产品编号、生僻专有名词时，Dense 往往会模糊化导致搜不到；<br/>
+                    - 因此，生产级 RAG 必须引入 **Dense（稠密语义） + Sparse（稀疏词法 BM25/SPLADE）** 的**混合多路并发召回架构**。<br/>
+                    2. **异步扇出与归并去重（左侧核心）**：<br/>
+                    - 用户 Query 到达网关后，网关同时对 Dense 编码器和 Sparse 分词器发起调用；<br/>
+                    - 通过 gRPC 异步并发扇出（Fan-out）向向量数据库和倒排搜索引擎发起查询，将两路候选集拿回来，根据主键 DocID 做**并集归并与去重**。<br/>
+                    3. **异构分数不兼容难题（右侧核心）**：<br/>
+                    - **致命陷阱**：Dense 的余弦相似度分数通常在 $0.7 \sim 0.95$ 之间，而 BM25 词法分数可以高达几十甚至上百。如果直接做线性加权相加，数值大的 BM25 会完全统治搜索结果，导致 Dense 语义通道失效。<br/>
+                    - 解决方案就是我们下一页要学的**无偏排名融合算法——RRF（Reciprocal Rank Fusion）**！<br/>
+                    4. **引出下文 Slide 27**：理清了双路并发召回，**面对 Dense 与 Sparse 完全异构的打分区间，业界如何通过 RRF 倒数排名融合算法完美解决？** 让我们进入下一页 Slide 27！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '27.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '25.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

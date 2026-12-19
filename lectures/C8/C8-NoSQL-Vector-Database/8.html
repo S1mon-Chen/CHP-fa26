@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 08 - 向量数据库演进史：从 Faiss 单机算法库到云原生专用 Vector DB (Vector DB Evolution)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-clock-rotate-left text-vector-600"></i>
+                <span>Part 01 · 向量表征与高维几何物理基石 (Part 01 收官)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                向量数据库演进史：从 Faiss 单机算法库到云原生专用 Vector DB
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Vector Infrastructure Evolution: 1.0 Algorithm Libraries (Faiss) &rarr; 2.0 Plugin Extensions (pgvector) &rarr; 3.0 Cloud-Native Vector DBs (Milvus/Pinecone)
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: 3 Eras of Vector Search Infrastructure -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-timeline text-vector-600"></i>
+                        从算法代码库到千亿级分布式系统的三次代际跨越
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">3 Generations</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        高维向量检索基础设施经历了<strong>“单机算法库 &rarr; 传统库外挂插件 &rarr; 云原生存算分离专用数据库”</strong>的三阶段技术跃迁：
+                    </p>
+
+                    <!-- Generation 1: Algorithm Libraries -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-mono text-[8.5px] space-y-1">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-microchip text-amber-400"></i>
+                                1.0 算法库时代 (Meta Faiss / Annoy / NMSLIB · 2017)
+                            </span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">单机进程内计算</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-relaxed">
+                            • <strong>定位</strong>：纯 C++/Python 算法加速库，极致压榨 CPU SIMD/GPU 算力。<br/>
+                            • <strong>痛点</strong>：<strong>无持久化、无实时动态增删改（CRUD）、无分布式水平扩展与容灾能力</strong>，仅适合离线静态批处理。
+                        </p>
+                    </div>
+
+                    <!-- Generation 2: Plugin Extensions -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-mono text-[8.5px] space-y-1">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-puzzle-piece text-cyan-400"></i>
+                                2.0 插件扩展时代 (pgvector / Elasticsearch KNN / Redis VSS)
+                            </span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">传统关系/检索外挂</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-relaxed">
+                            • <strong>定位</strong>：在现有关系型（PostgreSQL）或搜索系统上挂载向量索引模块。<br/>
+                            • <strong>痛点</strong>：复用 B+Tree/LSM 底层机制，<strong>在大并发高维写入下存在严重新增锁竞争、WAL 膨胀与 GC 性能断崖</strong>（$<1000$ 万量级可用）。
+                        </p>
+                    </div>
+
+                    <!-- Generation 3: Cloud-Native Dedicated Vector DB -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-mono text-[8.5px] space-y-1">
+                        <div class="flex items-center justify-between text-emerald-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-cloud-bolt text-emerald-400"></i>
+                                3.0 云原生专用向量库 (Milvus 2.x / Pinecone / Qdrant · 2021+)
+                            </span>
+                            <span class="text-[7.5px] bg-slate-800 text-emerald-400 px-1 py-0.2 rounded font-sans">存算分离/百亿级</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-relaxed">
+                            • <strong>定位</strong>：为 GenAI 与高维检索量身重构的分布式数据基础设施。<br/>
+                            • <strong>突破</strong>：<strong>存算分离、Log as Data、单阶段标量迭代过滤、流批一体与微秒级点查</strong>，支持百亿向量动态伸缩。
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>演进定论</strong>：正如专用 GPU 替代通用 CPU 进行矩阵加速，<strong>专用向量数据库已成为大模型时代的标准数据基座</strong>！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Generation Comparison Matrix & Part 01 Summary to Part 02 -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-code-compare text-accent-indigo"></i>
+                        三代向量检索技术多维工业级全景对照
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Architecture Matrix</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        不同代际向量系统在<strong>规模容量、动态增删改、标量过滤与高可用</strong>上的本质物理差异：
+                    </p>
+
+                    <!-- Comprehensive Comparison Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">对比维度</th>
+                                    <th class="p-1 font-bold text-amber-700">1.0 算法库 (Faiss)</th>
+                                    <th class="p-1 font-bold text-cyan-700">2.0 插件 (pgvector)</th>
+                                    <th class="p-1 font-bold text-emerald-700">3.0 专用库 (Milvus/Pinecone)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">数据容量上限</td>
+                                    <td class="p-1 text-rose-600 font-bold">单机物理内存 (百万级)</td>
+                                    <td class="p-1 text-slate-600">单机磁盘 (&le; 千万级)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">分布式对象存储 (百亿级+)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">动态写入更新</td>
+                                    <td class="p-1 text-rose-600 font-bold">不支持 (需全量重构)</td>
+                                    <td class="p-1 text-slate-600">行级更新 (并发吞吐低)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">流式追加 + 异步分段构建</td>
+                                </tr>
+                                <tr class="bg-vector-50/40">
+                                    <td class="p-1 font-bold text-slate-800 font-sans">标量元数据过滤</td>
+                                    <td class="p-1 text-rose-600 font-bold">无 (需自行写胶水代码)</td>
+                                    <td class="p-1 text-cyan-700 font-bold">后过滤 / 慢二分扫描</td>
+                                    <td class="p-1 text-emerald-700 font-bold">单阶段融合迭代遍历 (Bitmap)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">分布式弹性与容灾</td>
+                                    <td class="p-1 text-rose-600 font-bold">无 (纯单机代码库)</td>
+                                    <td class="p-1 text-slate-600">依赖 PG 主从复制</td>
+                                    <td class="p-1 text-emerald-700 font-bold">存算分离微服务 / Serverless</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Part 01 Milestone Epilogue Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-mono text-[8.5px] space-y-1 relative overflow-hidden">
+                        <div class="absolute left-0 top-0 w-1.5 h-full bg-vector-600"></div>
+                        <div class="text-amber-400 font-bold flex items-center justify-between pb-0.5 border-b border-slate-800">
+                            <span><i class="fa-solid fa-flag-checkered mr-1"></i> Part 01 知识图谱收官里程碑：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded">Part 01 Milestone</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-relaxed">
+                            从 <strong>S01 课程导引</strong>、<strong>S03 Embedding 空间几何</strong>、<strong>S04 距离度量与等价定理</strong>、<strong>S05 维度灾难与内存墙</strong>，到 <strong>S06 ANN 三元悖论</strong> 与 <strong>S07 四大流派分类</strong>，我们筑牢了高维检索的底层物理基石！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Part 02 (Slide 09) -->
+                    <div class="p-2.5 rounded-xl bg-vector-50/90 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 跨入 Part 02：核心索引算法与量化内核 (To Slide 9)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            理论基石筑牢，演进脉络清晰。<strong>在现代向量数据库内核中，算法科学家是如何通过 IVF-PQ 空间聚类、Voronoi 细胞划分与质心探测实现海量向量剪枝的？</strong> 让我们正式跨入 Part 02 Slide 9！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">08</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[20.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="7.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">向量数据库演进史：从 Faiss 到云原生专用库</span>
+            <a href="9.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="7.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="9.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员理解向量数据基础设施演进史与 Part 01 收官复盘：</span>
+                    “向学员做深度代际演进与技术范式跃迁解析：<br/>
+                    1. **三次代际演进的必然性（左侧核心）**：<br/>
+                    - **1.0 算法库时代 (Faiss)**：Meta 于 2017 年开源了 Faiss。它将 CPU AVX-512 和 GPU 的点乘算力榨到了极致，但它只是一个静态 C++ 计算库，缺乏事务、动态增删改、分布式和持久化；<br/>
+                    - **2.0 插件时代 (pgvector / ES KNN)**：随着 GenAI 爆发，开发者希望在原有的 PostgreSQL 或 Elasticsearch 上直接存向量。但传统数据库底层是为 B+Tree 和单行更新设计的，在面对高并发动态向量插入时，存在严重的 WAL 膨胀和大表锁竞争，一般到千万级就容易触碰性能天花板；<br/>
+                    - **3.0 云原生专用向量数据库 (Milvus 2.x / Pinecone)**：基于现代存算分离架构重新设计，写入走分布式消息队列（Log as Data），底层落对象存储，计算节点无状态，真正解决了百亿向量的低成本弹性与微秒级响应。<br/>
+                    2. **Part 01 完整复盘**：<br/>
+                    - 我们从非结构化数据的 Embedding 映射（S03）、三大数学度量与归一化等价定理（S04）、维度灾难与内存带宽物理墙（S05）、ANN 三元悖论（S06）讲到了四大流派分类（S07）与本页的演进史（S08）；<br/>
+                    - 这一套完整的逻辑链条，构成了高维向量检索坚不可摧的理论物理地基！<br/>
+                    3. **引出下文 Part 02**：从下一页 Slide 9 开始，我们将正式进入 **Part 02 核心索引算法与量化内核**。第一站，我们将深入拆解 **IVF-Flat / IVF-PQ 空间聚类与质心探测**！让我们进入 Slide 9！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '9.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '7.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

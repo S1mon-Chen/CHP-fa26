@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 34 - 声明式向量微服务开发：Collection Schema 定义、Dynamic Field 与 Index 异步构建 (Collection Schema &amp; Async Indexing)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-brands fa-java text-purple-600"></i>
+                <span>Part 05 · Spring Boot 生产级实战、参数调优与监控</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                声明式向量微服务开发：Collection Schema 定义、Dynamic Field 与 Index 异步构建
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Declarative Schema: CollectionParam, FieldType (PK, Vector, Dynamic Field), CreateCollection &amp; Async HNSW Index Building via Java SDK
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Collection Schema & Dynamic Field Definition -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-table-cells text-purple-600"></i>
+                        Collection Schema 定义与动态字段 (Dynamic Field) 声明
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 font-mono text-[10px] font-bold">Schema &amp; Dynamic Field</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在 Milvus Java SDK 中，通过 <code>CreateCollectionParam</code> 显式构建强类型 Schema，并开启动态字段支持任意扩展标量元数据：
+                    </p>
+
+                    <!-- Schema Definition Code Snippet Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[7.5px] text-slate-300 space-y-1">
+                        <div class="text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-code mr-1"></i> VectorService.java 集合 Schema 声明：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            FieldType pk = FieldType.newBuilder()<br/>
+                            &nbsp;&nbsp;.withName(<span class="text-emerald-300">"id"</span>).withDataType(DataType.Int64)<br/>
+                            &nbsp;&nbsp;.withPrimaryKey(<span class="text-indigo-400 font-bold">true</span>).withAutoID(<span class="text-indigo-400 font-bold">false</span>).build();<br/>
+                            FieldType vec = FieldType.newBuilder()<br/>
+                            &nbsp;&nbsp;.withName(<span class="text-emerald-300">"vector"</span>).withDataType(DataType.FloatVector)<br/>
+                            &nbsp;&nbsp;.withDimension(<span class="text-purple-300">1536</span>).build();<br/>
+                            CreateCollectionParam param = CreateCollectionParam.newBuilder()<br/>
+                            &nbsp;&nbsp;.withCollectionName(<span class="text-emerald-300">"enterprise_kb"</span>)<br/>
+                            &nbsp;&nbsp;.withFieldTypes(Arrays.asList(pk, vec))<br/>
+                            &nbsp;&nbsp;.withEnableDynamicField(<span class="text-indigo-400 font-bold">true</span>) <span class="text-slate-500">// 开启动态扩展字段</span><br/>
+                            &nbsp;&nbsp;.build();<br/>
+                            milvusClient.createCollection(param);
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-purple-600 text-xs shrink-0"></i>
+                        <span><strong>架构规范</strong>: 开启 <code>enable_dynamic_field=true</code> 允许在插入时携带任意未预定义的元数据，极大地提升了业务扩展灵活性！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Async Indexing & HNSW Param Configuration -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-cyan"></i>
+                        HNSW 索引参数配置与异步建索 (CreateIndex)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Async Indexing</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        数据写入完成后，通过 Java SDK 异步触发高维 HNSW 图索引构建，指定 <code>M</code> 与 <code>efConstruction</code> 参数：
+                    </p>
+
+                    <!-- Async Indexing Code Snippet Box -->
+                    <div class="p-2 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[7.5px] text-slate-300 space-y-1">
+                        <div class="text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-gear mr-1"></i> VectorService.java 异步 HNSW 建索：</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 leading-tight">
+                            CreateIndexParam indexParam = CreateIndexParam.newBuilder()<br/>
+                            &nbsp;&nbsp;.withCollectionName(<span class="text-emerald-300">"enterprise_kb"</span>)<br/>
+                            &nbsp;&nbsp;.withFieldName(<span class="text-emerald-300">"vector"</span>)<br/>
+                            &nbsp;&nbsp;.withIndexType(IndexType.HNSW)<br/>
+                            &nbsp;&nbsp;.withMetricType(MetricType.COSINE)<br/>
+                            &nbsp;&nbsp;.withExtraParam(<span class="text-emerald-300">"{\"M\": 32, \"efConstruction\": 200}"</span>)<br/>
+                            &nbsp;&nbsp;.withSyncMode(<span class="text-indigo-400 font-bold">false</span>) <span class="text-slate-500">// 异步非阻塞建索</span><br/>
+                            &nbsp;&nbsp;.build();<br/>
+                            milvusClient.createIndex(indexParam);
+                        </p>
+                    </div>
+
+                    <!-- Comparison Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-purple-50 text-purple-950 border-b border-purple-100">
+                                    <th class="p-1.5 font-bold">建索模式维度</th>
+                                    <th class="p-1.5 font-bold text-rose-700">同步阻塞建索 (Sync Mode)</th>
+                                    <th class="p-1.5 font-bold text-purple-700">异步非阻塞建索 (Async Mode)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">客户端线程阻塞</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">阻塞等待数小时直到后台 IndexNode 建完</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">立即返回（Success），后台异步执行</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">生产微服务适用性</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">极差（易引发网关超时与连接断开）</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans"><strong>极佳（符合微服务无状态规范）</strong></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 35 -->
+                    <div class="p-2 rounded-xl bg-purple-50/80 border border-purple-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-purple-900 block"><i class="fa-solid fa-forward text-purple-600 mr-1"></i> 编写微服务 CRUD 与批处理 (To Slide 35)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            Collection Schema 与异步建索已配置完毕。<strong>如何在 Spring Boot 中通过 Repository 模式实现高性能的向量批量写入与混合检索？</strong> 让我们进入下一页 Slide 35！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">34</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[85.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="33.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">声明式 Schema、Dynamic Field 与异步建索</span>
+            <a href="35.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="33.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="35.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员掌握如何在 Spring Boot 中通过 Milvus Java SDK 定义声明式 Schema 与异步 HNSW 建索：</span>
+                    “向学员做声明式 Schema 与异步建索实战剖析：<br/>
+                    1. **声明式 Collection Schema（左侧核心）**：<br/>
+                    - 在 Spring Boot 中通过 `FieldType` 显式构建主键（PK）与高维浮点向量字段（FloatVector，维度 1536）；<br/>
+                    - **Dynamic Field（动态字段）**：开启 `enable_dynamic_field=true`，允许在插入时携带任意未预定义的元数据，极大地提升了业务扩展的灵活性。<br/>
+                    2. **异步 HNSW 建索（右侧核心）**：<br/>
+                    - 数据写入后，通过 `CreateIndexParam` 触发 HNSW 索引构建；<br/>
+                    - **为什么必须是异步（withSyncMode(false)）？**：因为高维图索引构建是一个极其耗时的 CPU 密集型任务（可能持续数分钟或数小时）。如果使用同步阻塞模式，客户端连接会直接超时断开。异步提交符合微服务无状态架构规范。<br/>
+                    3. **引出下文 Slide 35**：Schema 与索引配置就绪。**如何在 Spring Boot 中编写高性能的向量批量写入与混合检索业务逻辑？** 让我们进入下一页 Slide 35！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '35.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '33.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

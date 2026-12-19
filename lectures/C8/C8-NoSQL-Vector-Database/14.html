@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 14 - Google SCaNN 算法与各向异性量化 (Anisotropic Vector Quantization)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-compress-arrows-alt text-vector-600"></i>
+                <span>Part 02 · 核心高维索引算法与量化压缩内核</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Google SCaNN 算法与各向异性量化 (Anisotropic Quantization)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Anisotropic Vector Quantization: MIPS Geometric Flaw in MSE, Parallel vs. Orthogonal Error Weighting &amp; Score-Aware Quantization (Guo et al., ICML 2020)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: MSE Metric Flaw vs. Anisotropic Quantization Loss -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-shapes text-vector-600"></i>
+                        经典均方误差 (MSE) 的几何盲区与各向异性损失
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">Anisotropic Loss</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        传统量化算法（PQ/K-Means）以<strong>均方误差（MSE）</strong>为优化目标，但在<strong>最大内积检索（MIPS）</strong>中，平等的各向同性误差会导致严重的排序失真：
+                    </p>
+
+                    <!-- Mathematical Model: Parallel vs. Orthogonal Error Breakdown -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-vector-square mr-1"></i> 1. 内积误差分解：平行分量 vs. 垂直分量：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">ICML 2020</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            设目标点 $\vec{x}$ 的量化近似为 $\tilde{x}$，量化残差为 $\vec{r} = \vec{x} - \tilde{x} = \vec{r}_\parallel + \vec{r}_\perp$。对于真实最近邻查询 $\vec{q}$（$\vec{q}$ 与 $\vec{x}$ 方向高度近似平行）：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\langle \vec{q}, \vec{x} - \tilde{x} \rangle \approx \|\vec{q}\| \cdot \mathbf{\|\vec{r}_\parallel\|} + 0 \cdot \|\vec{r}_\perp\|$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>核心结论</strong>：<strong>平行误差 $\vec{r}_\parallel$ 会成倍放大内积打分误差，直接颠倒 Top-K 相对位次！</strong><br/>
+                            • <strong>正交垂直误差 $\vec{r}_\perp$</strong> 与查询方向垂直，对最终内积打分<strong>几乎为零贡献（Zero Impact）</strong>！
+                        </p>
+                    </div>
+
+                    <!-- SCaNN Anisotropic Loss Formulation Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-calculator mr-1"></i> 2. Google SCaNN 各向异性损失函数方程：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Anisotropic Loss</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            为平行误差赋予极大惩罚权重 $h_\parallel$，为正交误差赋予微弱权重 $h_\perp$：
+                        </p>
+                        <div class="text-center text-cyan-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\mathcal{L}(\vec{x}, \tilde{x}) = \mathbf{h_\parallel \cdot \|\vec{r}_\parallel\|^2 + h_\perp \cdot \|\vec{r}_\perp\|^2}, \quad \left( h_\parallel \gg h_\perp, \;\; h_\parallel = 1, \; h_\perp = \frac{D-1}{\|\vec{x}\|^2} \right)$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>量化质心偏置</strong>：质心被有偏地“拉向”原向量方向轴，宁可牺牲一定的欧氏距离精度（增大 $\vec{r}_\perp$），也要死守内积方向一致性（压降 $\vec{r}_\parallel \to 0$）！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>理论突破</strong>：SCaNN 打破了数十年经典均方误差（MSE）的桎梏，首创面向内积排序的专用量化目标！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: SCaNN Two-Stage Pipeline & Industry Performance Benchmark -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-indigo"></i>
+                        两阶段检索流水线 (Two-Stage Search) 与性能对决
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Two-Stage &amp; AVX-512</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        SCaNN 将<strong>各向异性粗筛</strong>与<strong>高效 SIMD 整数重排</strong>紧密结合，构筑了两阶段超高速执行链路：
+                    </p>
+
+                    <!-- 2-Stage Workflow Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-route mr-1"></i> SCaNN 在线检索两阶段时序 (Two-Stage Pipeline)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">AH Quantization</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-cyan-300 font-mono">Stage 1 · 各向异性粗筛 (Anisotropic PQ Scan)</strong>: 
+                                利用各向异性量化码本，调用 <strong>AVX-512 / AVX2 INT4/INT8 查表加法</strong> 极速扫描全库/倒排桶，粗筛选出 $N_{\text{rerank}}$ 个最有希望的候选者（如 $N_{\text{rerank}} = 100 \sim 200$）。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">Stage 2 · 精确重排 (Exact FP32 Rescore)</strong>: 
+                                仅对这 $N_{\text{rerank}}$ 个候选者读取原始未压缩向量计算精确内积，按精确分输出 Top-K，<strong>兼顾了极高的吞吐与近乎 $100\%$ 的排序无损！</strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Industry Benchmark Table: SCaNN vs Faiss IVF-PQ vs HNSW -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">算法方案</th>
+                                    <th class="p-1 font-bold text-indigo-700">单机吞吐 QPS (GloVe-100d)</th>
+                                    <th class="p-1 font-bold text-vector-700">Recall@10</th>
+                                    <th class="p-1 font-bold text-emerald-700">单向量内存 (1536d)</th>
+                                    <th class="p-1 font-bold text-slate-700">核心加速硬件</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">Faiss IVF-PQ (经典)</td>
+                                    <td class="p-1 text-slate-600">~ 2,500</td>
+                                    <td class="p-1 text-amber-600 font-bold">90.5%</td>
+                                    <td class="p-1 text-emerald-700 font-bold">~ 96 Bytes</td>
+                                    <td class="p-1 text-slate-600 font-sans">AVX2 查表</td>
+                                </tr>
+                                <tr class="bg-vector-50/60 ring-1 ring-vector-500/20">
+                                    <td class="p-1 font-bold text-vector-950 font-sans">Google SCaNN (各向异性)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">~ 5,500 ~ 7,000 ($2.5\times\uparrow$)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&gt; 96.8%</td>
+                                    <td class="p-1 text-emerald-700 font-bold">~ 96 Bytes + FP32重排</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">AVX-512 INT4/8 指令</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">全内存 HNSW (图基准)</td>
+                                    <td class="p-1 text-cyan-700 font-bold">~ 4,500</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&gt; 98.5%</td>
+                                    <td class="p-1 text-rose-600 font-bold">~ 6.4 KB (极高昂)</td>
+                                    <td class="p-1 text-slate-600 font-sans">DDR5 内存带宽</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 15 (Binary Quantization & Matryoshka) -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 进阶极限量化压缩：二值量化与套娃向量 (To Slide 15)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            SCaNN 证明了量化误差方向对内积检索的重要性。<strong>而在极致低成本场景下，业界如何将浮点数压缩为 1-bit（二值量化 BQ）并结合俄罗斯套娃向量（Matryoshka Embeddings）实现 32 倍内存暴降与动态截断？</strong> 让我们进入下一页 Slide 15！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">14</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[35.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="13.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Google SCaNN 算法与各向异性量化</span>
+            <a href="15.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="13.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="15.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员理解 Google SCaNN 各向异性量化算法的核心数学本质与两阶段检索：</span>
+                    “向学员做深度算法与数学几何推导剖析：<br/>
+                    1. **为什么传统 MSE 目标在 MIPS 中存在几何缺陷？（左侧核心）**：<br/>
+                    - 传统 K-Means 和 PQ 优化的是欧氏均方误差（MSE）：$\sum \|\vec{x} - \tilde{x}\|^2$，把所有方向上的量化误差一视同仁；<br/>
+                    - 但在最大内积检索（MIPS）中，如果目标向量 $\vec{x}$ 是 Query $\vec{q}$ 的真实最近邻，$\vec{q}$ 与 $\vec{x}$ 在空间中几乎处于同一方向（平行）；<br/>
+                    - 我们把量化残差分解为平行分量 $\vec{r}_\parallel$ 和正交垂直分量 $\vec{r}_\perp$：点乘展开后发现，$\vec{r}_\perp$ 与查询正交，对内积打分几乎没有影响；而 $\vec{r}_\parallel$ 会被查询模长直接放大，严重打乱 Top-K 的排序！<br/>
+                    2. **各向异性损失函数（Anisotropic Loss）**：<br/>
+                    - Google SCaNN 创新性地引入了非对称权重：给平行误差赋予极大惩罚权重 $h_\parallel \gg h_\perp$；<br/>
+                    - 这样训练出的质心被‘拉向’原向量方向，宁可容忍正交方向的欧氏距离误差，也要死守内积方向一致性！<br/>
+                    3. **两阶段检索与 AVX-512 INT4/8 硬件加速（右侧核心）**：<br/>
+                    - 第一阶段：利用各向异性 PQ 码本在 CPU 向量指令集（AVX-512 / AVX2）下快速扫库，粗筛选出 100~200 个候选点；<br/>
+                    - 第二阶段：对这微量的候选点读取原始向量做精确浮点重排；<br/>
+                    - 在标准基准测试中，SCaNN 在保持 96%+ 高召回的同时，QPS 达到 Faiss IVF-PQ 的 2~3 倍，成为量化流派的新标杆！<br/>
+                    4. **引出下文 Slide 15**：SCaNN 优化了浮点量化。**如果我们需要更极致的 32 倍压缩，业界是如何通过二值量化（Binary Quantization, 1-bit）与俄罗斯套娃向量（Matryoshka Embeddings）实现毫秒级超轻量检索的？** 让我们进入下一页 Slide 15！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '15.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '13.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

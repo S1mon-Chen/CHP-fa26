@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 11 - 分层可导航小世界图 (HNSW)：Delaunay 三角剖分、跳表思想与启发式剪枝 (Hierarchical Navigable Small World)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-circle-nodes text-vector-600"></i>
+                <span>Part 02 · 核心高维索引算法与量化压缩内核</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分层可导航小世界图 (HNSW)：Delaunay 三角剖分、跳表思想与启发式剪枝
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                HNSW Kernel: Small World Network, Probabilistic Multi-Layer SkipList, Delaunay Triangulation &amp; Heuristic Edge Pruning (Malkov &amp; Yashunin, TPAMI 2018)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Small World Network & Multilayer SkipList Hierarchy -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-network-wired text-vector-600"></i>
+                        小世界理论 (NSW) 与分层跳表 (SkipList) 拓扑几何
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">Small World &amp; Hierarchy</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        **可导航小世界 (NSW)** 虽具对数跳跃特性，但在聚类密集区易陷入局部极小值。**HNSW** 融合跳表分层思想，实现全局高速逼近：
+                    </p>
+
+                    <!-- HNSW Hierarchical Layering Mathematical Model -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-layer-group mr-1"></i> 1. 指数衰减分层高度分配定律 (Layer Assignment)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Malkov &amp; Yashunin</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            新节点插入时，通过连续均匀分布随机构建其最高所在层数 $l$（参数 $m_L = 1/\ln(M)$ 充当衰减归一化因子）：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$l = \left\lfloor -\ln\big(\text{uniform}(0, 1)\big) \cdot m_L \right\rfloor, \quad m_L = \frac{1}{\ln M}$$
+                        </div>
+
+                        <!-- 3-Tier Multi-Layer Visual Representation -->
+                        <div class="space-y-1 text-[7.5px] font-mono">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span class="text-cyan-300 font-bold">Layer 2 (顶层 · 稀疏高速公路):</span>
+                                <span class="text-slate-300">[EnterPoint] ──────────────────────────&gt; [Node A] ─&gt; [End]</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span class="text-indigo-300 font-bold">Layer 1 (中间层 · 主干道路):</span>
+                                <span class="text-slate-300">[EnterPoint] ──────&gt; [Node B] ───&gt; [Node A] ───&gt; [Node C]</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span class="text-emerald-300 font-bold">Layer 0 (底层 · 稠密 Delaunay 图):</span>
+                                <span class="text-slate-300">包含全库 100% 向量数据点，全连通近邻拓扑网状结构！</span>
+                            </div>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>时间复杂度突破</strong>：将单层 NSW 的 $\mathcal{O}(\log^2 N)$ 搜索复杂度压缩至严格的 <strong>$\mathcal{O}(\log N)$</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Delaunay Triangulation & Dual Graph -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-shapes mr-1"></i> 2. Delaunay 三角剖分与 Voronoi 对偶图公理：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Geometric Optimum</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>空圆特性 (Empty Circumcircle)</strong>：Delaunay 图中任意三角形外接圆内不含其他顶点，保证了贪心路径绝对连通且无死胡同；<br/>
+                            • <strong>对偶关系</strong>：Delaunay 图各边正交穿过 Voronoi 细胞边界，贪心近邻路由等价于跨 Voronoi 单元连续穿梭！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>拓扑本质</strong>：高层稀疏图负责“大步跨越式粗筛”，底层稠密图负责“微观贪心收敛”！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Greedy Routing Algorithm & Heuristic Edge Selection -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-route text-accent-indigo"></i>
+                        贪心路由寻道 (Greedy Search) 与启发式剪枝 (Heuristic)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Routing &amp; Pruning</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当检索 Query 向量 $\vec{q}$ 时，HNSW 从全局固定入口点 <code>EnterPoint</code> 开始自顶向下执行<strong>贪心近邻穿梭</strong>：
+                    </p>
+
+                    <!-- Greedy Search Routing Timeline Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-compass mr-1"></i> 自顶向下贪心寻道流水线 (Top-Down Greedy Search)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Beam Search</span>
+                        </div>
+
+                        <!-- 2 Phase Execution Sequence -->
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-cyan-300 font-mono">Phase 1 · 高层贪心速降 ($l > 0$, 每次 $ef=1$)</strong>: 遍历当前节点的所有邻居，只要发现存在邻居节点比当前点离 $\vec{q}$ 更近，立即转移至该邻居。直到发生局部极小值（无法更近），直接下沉到 $l-1$ 层并以该点作为新起点！
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">Phase 2 · 底层束搜索 ($l = 0$, 维护大小为 $efSearch$ 的动态优先队列)</strong>: 维护访问集合 <code>visited</code> 与动态候选最近邻优先队列 <code>W</code>，不断探索邻居扩张边界，最终截取 Top-K！
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Heuristic Edge Selection / Pruning Principle Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-emerald-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-scissors mr-1"></i> 启发式邻居加边剪枝算法 (Heuristic Edge Selection)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Diversity Pruning</span>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            若仅按绝对欧氏距离选前 $M$ 个邻居，会导致连边全部拥挤在同一簇群，图丧失聚类穿越能力。HNSW 引入<strong>角度遮蔽多样性剪枝条件</strong>：
+                        </p>
+
+                        <div class="text-center text-emerald-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{保留候选点 } \vec{e} \iff \forall \vec{n} \in \text{已选邻居集合}, \quad \text{dist}(\vec{e}, \vec{v}) < \text{dist}(\vec{e}, \vec{n})$$
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>物理内涵</strong>：如果候选点 $\vec{e}$ 离已经选中的邻居 $\vec{n}$ 比离基准点 $\vec{v}$ 还要近，说明 $\vec{e}$ 已被 $\vec{n}$ “视觉遮蔽”（冗余邻居），果断舍弃！这赋予了 HNSW 极强的<strong>全方向视野覆盖与聚类跃迁能力</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 12 -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 生产实战调优 (To Slide 12)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            HNSW 的拓扑图与启发式剪枝确立了其超强召回。<strong>在生产部署中，架构师应如何针对 $M$、$efConstruction$ 与 $efSearch$ 进行黄金配比，在内存开销、建图速度与 QPS 之间实现最优平衡？</strong> 让我们进入下一页 Slide 12！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">11</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[27.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="10.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分层可导航小世界图 (HNSW) 拓扑与剪枝</span>
+            <a href="12.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="10.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="12.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员吃透 HNSW 图索引算法的分层几何跳表与启发式剪枝内核：</span>
+                    “向学员做深度算法与数学几何剖析：<br/>
+                    1. **为什么 HNSW 是目前 RAG 与大模型检索的统治级算法？（左侧核心）**：<br/>
+                    - 单层 NSW（可导航小世界图）最大的问题是在超高维数据密集区，贪心搜索极容易卡在局部极小值（Local Minima）导致漏召回；<br/>
+                    - **引入跳表思想（Hierarchical SkipList）**：HNSW 借鉴了我们在第 7 讲学过的 SkipList 跳表思想！通过指数衰减公式 $l = \lfloor -\ln(\text{uniform}(0,1)) \cdot m_L \rfloor$ 为节点分配层数；<br/>
+                    - 顶层只有极少数节点，边跨度极大，充当‘跨城高速公路’；底层包含全部数据，连边密集细致。检索时从顶层入口点一跃而下，将搜索复杂度彻底降为严格的 $\mathcal{O}(\log N)$！<br/>
+                    2. **启发式邻居剪枝（Heuristic Edge Selection，右侧核心考点）**：<br/>
+                    - 如果每个节点只挑距离最近的 $M$ 个点连边，所有的边都会挤在同一个方向（同一个簇群）里，导致无法向远方跨越；<br/>
+                    - **剪枝法则（遮蔽原理）**：如果候选点 $e$ 离已经选好的邻居 $n$ 比离自己还近，说明 $e$ 已经被 $n$ 挡住了，果断舍弃！这保证了连边具备 360 度的全方向多维度视野，兼顾了局部聚集性与长途跨越性；<br/>
+                    3. **引出下文 Slide 12**：HNSW 算法结构确立了。**在实际生产落地中，如何精细化调优其三大核心超参数——$M$（邻居数）、$efConstruction$（建图队列）与 $efSearch$（查询队列）？** 让我们进入下一页 Slide 12！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '12.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '10.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

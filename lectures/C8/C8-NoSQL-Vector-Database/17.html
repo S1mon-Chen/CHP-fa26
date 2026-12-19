@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 17 - 分布式向量数据库架构选型：专用向量数据库 (Specialized) vs. 传统数据库扩展 (pgvector)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-accent-indigo animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-accent-indigo"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cloud text-indigo-600"></i>
+                <span>Part 03 · 云原生向量数据库架构：Milvus vs. Pinecone (Part 03 开篇)</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                分布式向量数据库架构选型：专用向量数据库 (Specialized) vs. 传统数据库扩展 (pgvector)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Vector DB Taxonomy: Purpose-Built (Milvus/Pinecone) vs. RDBMS Plugins (pgvector/ES KNN), Architectural Boundaries &amp; Scalability Limits
+            </p>
+        </div>
+
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: pgvector & RDBMS Plugins -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-puzzle-piece text-indigo-600"></i>
+                        传统关系/搜索系统外挂插件 (pgvector / ES KNN) 的物理边界
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-mono text-[10px] font-bold">RDBMS Plugins</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        早期为降低技术栈复杂度，业界倾向在成熟的 PostgreSQL 或 Elasticsearch 上挂载向量索引插件，但其**底层事务模型与数据布局并未专门为高维浮点计算优化**：
+                    </p>
+
+                    <!-- Core Mechanics Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-layer-group mr-1"></i> 架构本质：复用 B+Tree 存储页与行存结构</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Single Stack</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>实现机制</strong>：将高维向量作为特殊的宽列（Wide Column）存入 8KB/16KB 物理页；构建基于共享内存的 IVF/HNSW 辅索引结构。<br/>
+                            • <strong>优势</strong>：支持绝对的 ACID 强事务，可以与现有的复杂 SQL JOIN、聚合函数无缝混用，运维心智成本极低。
+                        </p>
+                    </div>
+
+                    <!-- Bottlenecks Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-[8.5px] text-slate-800 space-y-1.5">
+                        <div class="flex items-center justify-between text-rose-700 font-bold border-b border-slate-200 pb-0.5">
+                            <span><i class="fa-solid fa-triangle-exclamation mr-1"></i> 扩展性灾难：为什么无法支撑亿级高并发？</span>
+                            <span class="text-[7.5px] bg-rose-100 text-rose-800 px-1 py-0.2 rounded font-sans">Scaling Limits</span>
+                        </div>
+                        
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-white border border-slate-200 shadow-sm space-y-0.5">
+                                <strong class="text-indigo-800 font-mono block">1. WAL 日志极度膨胀 (Write Bottleneck)</strong>
+                                <span class="text-slate-600">关系型数据库要求原地修改（In-Place Update）。每次批量写入 1536 维向量，会引发极其惊人的预写日志（WAL）写放大，导致主库写入吞吐断崖式下跌。</span>
+                            </div>
+                            <div class="p-1.5 rounded bg-white border border-slate-200 shadow-sm space-y-0.5">
+                                <strong class="text-indigo-800 font-mono block">2. Vacuum 与内存锁争用 (GC &amp; Locking)</strong>
+                                <span class="text-slate-600">PostgreSQL 的 MVCC 机制会产生大量死行。当发生高频 UPDATE/DELETE 时，后台 Vacuum 清理进程与 HNSW 内存图锁剧烈竞争，导致查询 P99 抖动飙升。</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-indigo-600 text-xs shrink-0"></i>
+                        <span><strong>适用边界</strong>：千万级 (10M) 以内数据量、写极少读多、强依赖复杂关系型 SQL 的中小型 RAG 项目。</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Purpose-Built Cloud Native Vector DB -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cloud-bolt text-accent-cyan"></i>
+                        云原生专用向量数据库 (Purpose-Built) 与终极对决
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Cloud-Native</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        以 Milvus、Pinecone 为代表的“第三代”向量数据库，彻底摒弃了传统 B+Tree 的历史包袱，采用**存算分离与 Log as Data** 进行底层重构：
+                    </p>
+
+                    <!-- Industry Benchmark Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-indigo-50 text-indigo-900 border-b border-indigo-100">
+                                    <th class="p-1.5 font-bold">系统架构维度</th>
+                                    <th class="p-1.5 font-bold text-slate-700">pgvector / ES KNN</th>
+                                    <th class="p-1.5 font-bold text-indigo-700">Milvus 2.x / Pinecone</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">数据规模上限</td>
+                                    <td class="p-1.5 text-slate-600">千万级 ($\sim 10\text{M}$)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold">十亿/百亿级 ($\ge 10\text{B}$)</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">底层物理布局</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">行存 (PostgreSQL) / Lucene</td>
+                                    <td class="p-1.5 text-indigo-700 font-bold font-sans">存算分离 + 对象存储段 (Segment)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">流式写入能力</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">低 (更新极重、锁争用)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">极高 (消息队列追加 + 异步建索)</td>
+                                </tr>
+                                <tr class="bg-indigo-50/30">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">标量元数据过滤</td>
+                                    <td class="p-1.5 text-rose-600 font-sans">Post-Filtering (易漏召回)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">单阶段迭代过滤 (Bitmap 融合遍历)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Cloud-Native Features Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> 为高维计算量身定制的云原生特性：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Hardware Native</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>弹性扩缩容 (Elasticity)</strong>：检索节点（QueryNode）无状态化，随时通过 K8s 水平扩展以应对突发查询洪峰。<br/>
+                            • <strong>多硬件指令加速 (SIMD &amp; GPU)</strong>：专为 AVX-512、ARM SVE 以及 NVIDIA GPU Tensor Core 优化的向量内积计算单元。
+                        </p>
+                    </div>
+
+                    <!-- Transition to Slide 18 -->
+                    <div class="p-2 rounded-xl bg-indigo-50/80 border border-indigo-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-indigo-900 block"><i class="fa-solid fa-forward text-indigo-600 mr-1"></i> 解构专属云原生底座 (To Slide 18)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            明确了选型边界后，<strong>现代专属向量数据库是如何实现“存算分离”的？开源标杆 Milvus 2.x 的宏观架构长什么样？</strong> 让我们进入下一页 Slide 18！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">17</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[42.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="16.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">分布式架构选型：专用库 vs. pgvector</span>
+            <a href="18.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="16.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="18.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员建立明确的向量数据库系统级选型心智：</span>
+                    “各位同学，欢迎进入 <strong>Part 03 云原生向量数据库架构</strong>！<br/>
+                    1. **为什么要聊架构选型？**：前面 16 页我们学懂了底层的算法内核（HNSW/IVF）。但在企业真实的生产环境中，我们不可能手写 C++ 去调用 Faiss 库。我们需要高可用、容灾、事务、多租户。摆在架构师面前的永远有两条路：‘在现有数据库上装插件’ vs ‘引入一套专用的云原生基建’。<br/>
+                    2. **传统数据库插件的边界（左侧核心）**：<br/>
+                    - 以 `pgvector` 为例，它极大地降低了心智负担，还能复用 PostgreSQL 的生态与 SQL JOIN。<br/>
+                    - **致命瓶颈**：由于 PG 底层是原地更新的行存，更新 1536 维向量会产生巨量的 WAL 日志写放大；而且 PG 的 Vacuum 垃圾回收会和 HNSW 的内存图锁产生剧烈冲突。它的物理天花板就在 **千万级**。<br/>
+                    3. **专用向量数据库的必然性（右侧核心）**：<br/>
+                    - 如果你要做百万日活的国民级 RAG，面对亿级甚至百亿级向量，必须使用像 Milvus 或 Pinecone 这样的专用系统；<br/>
+                    - 它们采用了**存算分离（Storage-Compute Separation）**，写入全是无锁日志追加，查询节点完全无状态，单阶段标量过滤不会漏数据。<br/>
+                    4. **引出下文 Slide 18**：既然专属向量数据库架构如此强大，**那么开源界最顶级的代表——Milvus 2.x 的全景宏观架构到底长什么样？** 让我们进入下一页 Slide 18！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '18.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '16.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

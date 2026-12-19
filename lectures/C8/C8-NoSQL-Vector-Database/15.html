@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 15 - 二值量化 (Binary Quantization, BQ) 与俄罗斯套娃向量 (Matryoshka Embeddings)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-layer-group text-vector-600"></i>
+                <span>Part 02 · 核心高维索引算法与量化压缩内核</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                二值量化 (Binary Quantization, BQ) 与俄罗斯套娃向量 (Matryoshka Embeddings)
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Extreme Compression: 1-Bit Binary Sign Quantization, Hamming Distance POPCNT Acceleration &amp; Matryoshka Nested Subspace Geometry (MRL, NeurIPS 2022)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: 1-Bit Binary Quantization & Hamming Hardware Acceleration -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-vector-600"></i>
+                        1-bit 二值量化 (BQ) 与 CPU 硬件 POPCNT 极速海明距离
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">1-Bit BQ &amp; POPCNT</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        当向量满足<strong>零均值高斯分布且已完成 L2 归一化</strong>时，每个 32-bit 浮点数可直接被符号函数压缩为 <strong>1 个 Bit</strong>（32 倍极致内存暴降）：
+                    </p>
+
+                    <!-- Binary Quantization Formula & Encoding Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-calculator mr-1"></i> 1. 符号二值量化方程与内存压缩比：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">1-Bit Sign Mapping</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            对原向量 $\vec{x} \in \mathbb{R}^D$，按每一维度的正负号映射为比特序列 $\mathbf{b}(\vec{x}) \in \{0, 1\}^D$：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$b_i = \begin{cases} 1, & x_i \ge 0 \\ 0, & x_i < 0 \end{cases} \implies 1536d \text{ FP32 (6144B)} \xrightarrow{\text{BQ}} \mathbf{1536 \text{ bits} = 192 \text{ Bytes } (\mathbf{32\times \downarrow})}$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>海明距离与余弦相关性 (Goemans-Williamson 定理)</strong>：
+                        </p>
+                        <div class="text-center text-cyan-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\mathbb{E}\left[\frac{d_{\text{Hamming}}(\mathbf{b}(\vec{u}), \mathbf{b}(\vec{v}))}{D}\right] = \frac{1}{\pi} \arccos\left(\cos(\theta_{\vec{u}, \vec{v}})\right) = \frac{\theta}{\pi}$$
+                        </div>
+                    </div>
+
+                    <!-- Hardware Acceleration POPCNT Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> 2. CPU 硬件指令级加速：XOR + POPCNT 指令直驱</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Zero FP ALU</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            海明距离计算无需任何浮点乘加（FMA），仅需两条单周期 CPU 硬件指令：
+                        </p>
+                        <div class="p-1 rounded bg-slate-800 border border-slate-700 font-mono text-[8px] text-emerald-300 text-center">
+                            $$\text{dist}_{\text{Hamming}} = \text{\_\_builtin\_popcountll}(u_{\text{uint64}} \oplus v_{\text{uint64}})$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            • <strong>单周期吞吐爆发</strong>：AVX-512 VPOPCNTDQ 指令单时钟周期可比对 512 位（16 个 uint32），<strong>单核每秒完成超 1 亿次距离计算</strong>，吞吐较 FP32 暴增 $20\times\sim40\times$！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>极限压缩定律</strong>：二值量化将浮点距离计算彻底降维为位运算，是千万级向量超低成本常驻内存的利器！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Matryoshka Representation Learning (MRL) & Two-Tier Hierarchical Search -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-sitemap text-accent-indigo"></i>
+                        俄罗斯套娃向量 (Matryoshka / MRL) 与前缀截断几何
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">MRL (NeurIPS 2022)</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        传统 Embedding 必须固定维度。Kusupati 等人提出的 **Matryoshka 嵌套表征学习 (MRL)** 赋予向量<strong>任意前缀截断且精度不丢失</strong>的特性（如 OpenAI <code>text-embedding-3</code>）：
+                    </p>
+
+                    <!-- Matryoshka Subspace Math Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-cubes mr-1"></i> MRL 嵌套多尺度联合损失函数方程：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Multi-Scale Loss</span>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            模型训练时，同时在多个前缀维度集合 $\mathcal{D} = \{d_1 < d_2 < \dots < d_K = D\}$ 上施加监督对齐：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\mathcal{L}_{\text{MRL}} = \sum_{m \in \mathcal{D}} w_m \cdot \mathcal{L}_{\text{Contrastive}}\left(\vec{v}_{1:m}\right), \quad \mathcal{D} = \{64, 128, 256, 512, 1536\}$$
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="text-cyan-300 font-mono">前缀 64d ~ 256d</strong>: 强制凝聚核心主题、高层语义概念（占 90%+ 辨识度）</span>
+                                <span class="text-[7px] text-cyan-400 font-mono font-bold">粗粒度宏观</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="text-emerald-300 font-mono">后缀 512d ~ 1536d</strong>: 补充细粒度细枝末节、专有名词与精确语境差异</span>
+                                <span class="text-[7px] text-emerald-400 font-mono font-bold">细粒度精微</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2-Tier Hierarchical Search Paradigm: BQ + MRL + FP32 Rescore -->
+                    <div class="p-2 rounded-xl bg-white border border-slate-200 text-[8.5px] font-mono space-y-1">
+                        <div class="flex items-center justify-between text-slate-900 font-bold border-b border-slate-100 pb-0.5">
+                            <span class="text-indigo-700 flex items-center gap-1">
+                                <i class="fa-solid fa-route text-indigo-600"></i> BQ + MRL 组合拳：两阶段超高速漏斗检索
+                            </span>
+                            <span class="text-[7.5px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded font-sans font-bold">Production Funnel</span>
+                        </div>
+                        <div class="space-y-0.5 text-[7.5px] text-slate-600 font-sans leading-tight">
+                            <p>• <strong>Stage 1 · 极速海明粗筛 (1-bit BQ on 256d MRL)</strong>: 仅用 32 字节的二值前缀在全库（千万级）跑海明距离，1ms 内快速筛出 Top-200 候选集；</p>
+                            <p>• <strong>Stage 2 · 完整浮点精排 (Full FP32 on 1536d)</strong>: 对这 200 个候选点读取完整未截断向量，精确计算余弦内积，<strong>Recall@10 稳定在 $98.5\%+$，吞吐提升 15 倍！</strong></p>
+                        </div>
+                    </div>
+
+                    <!-- Comparison Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">表征方案</th>
+                                    <th class="p-1 font-bold text-indigo-700">单向量存储 (1536d)</th>
+                                    <th class="p-1 font-bold text-vector-700">压缩倍率</th>
+                                    <th class="p-1 font-bold text-emerald-700">Recall@10 (二阶段)</th>
+                                    <th class="p-1 font-bold text-slate-700">QPS (单核)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">原始 FP32 全维 (1536d)</td>
+                                    <td class="p-1 text-slate-600">6,144 Bytes</td>
+                                    <td class="p-1 text-slate-400">1.0x (基准)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">100.0%</td>
+                                    <td class="p-1 text-slate-600">~ 1,200</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">MRL 截断 (256d FP32)</td>
+                                    <td class="p-1 text-slate-600">1,024 Bytes</td>
+                                    <td class="p-1 text-cyan-700 font-bold">6.0x</td>
+                                    <td class="p-1 text-amber-600 font-bold">94.2%</td>
+                                    <td class="p-1 text-cyan-700 font-bold">~ 6,500</td>
+                                </tr>
+                                <tr class="bg-vector-50/60 ring-1 ring-vector-500/20">
+                                    <td class="p-1 font-bold text-vector-950 font-sans">MRL (256d) + 1-bit BQ + FP32重排</td>
+                                    <td class="p-1 text-emerald-700 font-bold">32 Bytes (RAM) + 磁盘</td>
+                                    <td class="p-1 text-emerald-700 font-bold">192.0x (RAM)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&gt; 98.2%</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">&gt; 25,000 ($20\times\uparrow$)</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 16 -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> Part 02 收官：GPU 向量加速与 cuVS (To Slide 16)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            BQ 与 MRL 实现了 CPU 内存与计算的极致压缩。<strong>在面对数亿级超大规模并发时，NVIDIA GPU 是如何通过 cuVS / CAGRA 紧凑图检索算法实现单卡 10 万+ QPS 的超强吞吐的？</strong> 让我们进入 Part 02 的收官之作 Slide 16！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">15</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[37.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="14.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">二值量化 (BQ) 与俄罗斯套娃向量 (MRL)</span>
+            <a href="16.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="14.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="16.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员吃透二值量化 (1-Bit BQ) 与俄罗斯套娃向量 (MRL) 的物理本质与组合拳：</span>
+                    “向学员做深度算法、数学几何与硬件加速剖析：<br/>
+                    1. **二值量化（1-Bit BQ，左侧核心）**：<br/>
+                    - **第一性原理**：高维向量归一化后，只要大于等于 0 就映射为 1，小于 0 映射为 0。1536 维向量直接从 6KB 压缩为 192 字节（32 倍暴降）；<br/>
+                    - **数学等价**：Goemans-Williamson 定理证明了二值海明距离严格近似原向量的余弦夹角 $\frac{\theta}{\pi}$；<br/>
+                    - **硬件加速极致**：由于变成了 0/1 比特串，计算距离只需要一条 `XOR`（异或）加一条 `POPCNT`（统计 1 的个数）CPU 硬件指令，没有哪怕一次浮点运算，单核轻松突破亿次比对！<br/>
+                    2. **俄罗斯套娃向量（Matryoshka Embeddings / MRL，右侧核心）**：<br/>
+                    - OpenAI text-embedding-3 和现代模型广泛采用的技术。训练时让模型在前缀 64d、256d、512d 处均满足对比学习损失；<br/>
+                    - 这意味着：**你可以直接把向量从 1536 维截断到 256 维用，精度几乎不掉（保留 90%+ 语义）**，而存储直接除以 6！<br/>
+                    3. **工业级两阶段漏斗漏斗组合拳（黄金架构）**：<br/>
+                    - **第一阶段（RAM 粗筛）**：取 MRL 前缀 256d 做 1-bit BQ（单向量仅占 32 字节！），在内存中用 POPCNT 极速筛选出 200 个候选点；<br/>
+                    - **第二阶段（磁盘/精准精排）**：只对这 200 个候选点读取完整 1536d FP32 向量算精确内积，输出 Top-10；<br/>
+                    - 最终在保持 98%+ 极高召回的同时，内存占用减少 190 倍，QPS 暴增 20 倍！<br/>
+                    4. **引出下文 Slide 16**：CPU 极致优化完了。**在面对海量吞吐时，NVIDIA GPU 是如何通过 cuVS / CAGRA 紧凑图检索算法将单卡 QPS 推向 10 万+ 极限的？** 让我们进入 Part 02 的收官之作 Slide 16！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '16.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '14.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

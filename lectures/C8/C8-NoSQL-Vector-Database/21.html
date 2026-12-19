@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 21 - 高并发向量元数据过滤 (Metadata Filtering)：Pre-Filtering vs. Post-Filtering vs. 单阶段迭代器过滤</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-cyan/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-filter text-indigo-600"></i>
+                <span>Part 03 · 云原生向量数据库架构：Milvus vs. Pinecone</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                高并发向量元数据过滤 (Metadata Filtering)：Pre-Filtering vs. Post-Filtering vs. 单阶段迭代器过滤
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                Vector-Scalar Hybrid Search: The Selectivity Dilemma, Post-Filtering Recall Cliff, Graph Disconnection &amp; Single-Stage RoaringBitmap Iteration
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: The Selectivity Dilemma & Flaws of Pre/Post Filtering -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                        标量选择率困境 (Selectivity Dilemma) 与传统两阶段过滤缺陷
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-800 font-mono text-[10px] font-bold">Two-Stage Flaws</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        在企业级 RAG、权限隔离与电商搜索中，查询必然携带<strong>标量过滤谓词</strong>（如 <code>tenant_id = 1001 AND status = 'ACTIVE'</code>）。传统两阶段方案面临严苛物理边界：
+                    </p>
+
+                    <!-- Post-Filtering Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-rose-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-arrow-down-wide-short mr-1"></i> 1. 后过滤 (Post-Filtering · 先向量检索再标量剔除)</span>
+                            <span class="text-[7.5px] bg-rose-900/60 text-rose-300 px-1 py-0.2 rounded font-sans">召回率雪崩</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>执行逻辑</strong>：全库运行 HNSW 搜出 Top-$K'$ 候选点（如 $K'=1000$），随后逐条校验标量条件，剔除不合格者直至凑齐 Top-$K$。<br/>
+                            • <strong>致命缺陷</strong>：若标量过滤选择率极低（Selectivity $\le 0.1\%$，如仅匹配百万分之一数据），<strong>Top-$K'$ 候选集中可能完全没有满足条件的数据，返回结果数为 0，Recall 断崖式归零</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Pre-Filtering Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-arrow-up-wide-short mr-1"></i> 2. 前过滤 (Pre-Filtering · 先标量初筛再向量点查)</span>
+                            <span class="text-[7.5px] bg-amber-900/60 text-amber-300 px-1 py-0.2 rounded font-sans">图连通性断裂</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>执行逻辑</strong>：先通过 B-Tree/倒排索引筛选出所有符合标量条件的 DocID 列表，随后仅在该候选子集内执行向量比对。<br/>
+                            • <strong>致命缺陷</strong>：HNSW 图是基于全量数据构建的连通网络。<strong>强行在子集上寻道会导致图拓扑碎片化（孤岛效应），贪心路由死锁，最终被迫退化为全子集暴力扫描（$\mathcal{O}(N_{\text{filtered}} \cdot D)$），QPS 暴跌 90%+</strong>！
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-exclamation text-rose-600 text-xs shrink-0"></i>
+                        <span><strong>核心痛点</strong>：后过滤丢失召回率，前过滤破坏图拓扑并退化为暴力扫描，必须引入单阶段融合过滤！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Single-Stage Iterated Filtering & RoaringBitmap Engine -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-accent-cyan"></i>
+                        单阶段融合迭代过滤 (Single-Stage Filtered Search)
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-cyan-100 border border-cyan-200 text-cyan-800 font-mono text-[10px] font-bold">Single-Stage Bitset</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Milvus 2.x 与现代向量数据库采用<strong>位图预计算 + HNSW 图路由融合判定</strong>的单阶段单遍扫描机制：
+                    </p>
+
+                    <!-- Single-Stage Architecture Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-microchip mr-1"></i> RoaringBitmap 位图融合与桥接寻道机制：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Iterative Graph Traversal</span>
+                        </div>
+
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-cyan-300 font-mono">1. 微秒级位图生成 (RoaringBitmap Pre-computation)</strong>: 
+                                标量执行引擎毫秒级求值表达式，生成全库有效 DocID 的压缩位图（Bitset），空间占用极小（1000 万数据仅占 1.2MB）。
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700">
+                                <strong class="text-emerald-300 font-mono">2. 桥接节点路由策略 (Bridge Nodes Traversal)</strong>: 
+                                遍历 HNSW 图时，**不满足标量条件的节点仍可作为“跳板路径（Routing Bridge）”继续探索邻居**，但绝不加入候选 Top-K 结果集！彻底消除了图孤岛与死锁问题！
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Comparison Matrix Table: 3 Filtering Modes -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-2">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-indigo-50 text-indigo-900 border-b border-indigo-100">
+                                    <th class="p-1.5 font-bold">过滤方案对比</th>
+                                    <th class="p-1.5 font-bold text-rose-700">Post-Filtering (后过滤)</th>
+                                    <th class="p-1.5 font-bold text-amber-700">Pre-Filtering (前过滤)</th>
+                                    <th class="p-1.5 font-bold text-emerald-700">Single-Stage (单阶段迭代)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">低选择率召回率 (Recall)</td>
+                                    <td class="p-1.5 text-rose-600 font-bold font-sans">极差 ($0\% \sim 30\%$)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">高 ($100\%$)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">极高 ($98\% \sim 100\%$)</td>
+                                </tr>
+                                <tr class="bg-slate-50/50">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">高并发查询性能 (QPS)</td>
+                                    <td class="p-1.5 text-emerald-700 font-sans">高 (但结果错误)</td>
+                                    <td class="p-1.5 text-rose-600 font-bold font-sans">极低 (退化暴力扫描)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">稳定极高 (自适应优化)</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">图索引连通性保护</td>
+                                    <td class="p-1.5 text-slate-600 font-sans">完整 (未改图)</td>
+                                    <td class="p-1.5 text-rose-600 font-bold font-sans">完全破坏 (产生孤岛)</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">完美保留 (跳板桥接机制)</td>
+                                </tr>
+                                <tr class="bg-indigo-50/30">
+                                    <td class="p-1.5 font-bold text-slate-800 font-sans">自适应优化策略 (CBO)</td>
+                                    <td class="p-1.5 text-slate-400 font-sans">无</td>
+                                    <td class="p-1.5 text-slate-400 font-sans">无</td>
+                                    <td class="p-1.5 text-emerald-700 font-bold font-sans">根据选择率自适应切图/暴力</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 22 -->
+                    <div class="p-2 rounded-xl bg-indigo-50/80 border border-indigo-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-indigo-900 block"><i class="fa-solid fa-forward text-indigo-600 mr-1"></i> 多租户隔离与权限体系 (To Slide 22)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            单阶段迭代过滤奠定了标量与向量联合检索的基石。<strong>在企业级多租户 SaaS 架构中，如何基于物理 Partition 分区与标量 Namespace 逻辑隔离构建千人千面的安全权限体系？</strong> 让我们进入下一页 Slide 22！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">21</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[52.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="20.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">高并发向量元数据过滤机制</span>
+            <a href="22.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="20.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="22.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员理解向量元数据过滤的物理本质与单阶段单遍扫描设计：</span>
+                    “向学员做深度元数据过滤算法与系统实现剖析：<br/>
+                    1. **为什么元数据过滤（Filtered Search）是工业落地的刚需？**：<br/>
+                    - 在实际业务中，用户不可能纯按向量查全库。一定有业务条件：‘只搜 2026 年以后的文档’、‘只搜部门 ID 为 1001 的资料’、‘只搜用户自身权限范围内的知识库’；<br/>
+                    2. **传统两阶段过滤的两难困境（左侧核心）**：<br/>
+                    - **后过滤（Post-Filtering）**：先跑向量搜出 1000 个，再按条件过滤。如果过滤条件很严（比如只有 0.01% 的数据符合条件），这 1000 个里可能一个符合条件的都没有，最终返回空列表，**召回率直接归零**！<br/>
+                    - **前过滤（Pre-Filtering）**：先按标量把符合条件的所有 ID 筛出来再搜向量。但在 HNSW 图上，只在一部分 ID 构成的孤立子集上寻道，图被强行切碎成了很多不连通的孤岛，贪心算法直接卡死，只能退化为**全量暴力扫描**，QPS 暴跌 90%+！<br/>
+                    3. **现代单阶段融合迭代过滤（Single-Stage Filtered Search，右侧核心考点）**：<br/>
+                    - **预先生成位图**：标量引擎毫秒级生成一个 `RoaringBitmap` 位图（1 代表符合标量条件，0 代表不符合）；<br/>
+                    - **桥接跳板机制（Bridge Nodes）**：在 HNSW 图遍历寻道时，哪怕某个节点位图为 0（不符合标量条件），**它依然可以作为导航跳板去访问它的邻居**，保证图的连通性绝不断裂！只是在最终输出 Top-K 时，位图为 0 的点不加入候选堆；<br/>
+                    - **基于代价的自适应优化器（CBO）**：如果选择率极低（符合条件的只有几十条），系统全自动切换为候选列表暴力内积计算；如果选择率高，自动走单阶段位图图遍历，实现全局最优！<br/>
+                    4. **引出下文 Slide 22**：有了单阶段过滤，**在企业级多租户 SaaS 架构中，如何结合物理 Partition 与逻辑 Namespace 实现多租户安全隔离与权限防护？** 让我们进入下一页 Slide 22！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '22.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '20.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

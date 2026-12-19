@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 12 - HNSW 核心超参数调优：M、efConstruction 与 efSearch 的读写精度权衡 (HNSW Hyperparameter Tuning)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-sliders text-vector-600"></i>
+                <span>Part 02 · 核心高维索引算法与量化压缩内核</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                HNSW 核心超参数调优：$M$、$efConstruction$ 与 $efSearch$ 的读写精度权衡
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                HNSW Hyperparameter Engineering: Link Degree $M$, Build-Time Beam Width $efConstruction$, Dynamic Query Queue $efSearch$ &amp; RAM Footprint Modeling
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Build-Time Parameters (M & efConstruction) & Memory Footprint Modeling -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-memory text-vector-600"></i>
+                        构建期静态参数：出度 $M$ 与建图队列 $efConstruction$
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">Build-Time Parameters</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        HNSW 建图由<strong>节点出度上限 $M$</strong> 与<strong>候选束搜索宽度 $efConstruction$</strong> 严格决定，二者在离线建图后<strong>不可动态修改</strong>：
+                    </p>
+
+                    <!-- Parameter M Box & Memory Modeling -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-circle-nodes mr-1"></i> 1. 节点最大邻居出度 $M$ 与物理内存占用模型：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">RAM Footprint</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            每个节点在底层 $L_0$ 维护最多 $M_0 = 2M$ 条邻居边，高层 $l > 0$ 维护最多 $M$ 条边。单条向量总物理内存开销为：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{RAM}_{\text{per\_vec}} \approx \underbrace{D \times 4\text{B}}_{\text{Raw FP32 Vector}} + \underbrace{M_0 \times 4\text{B}}_{L_0 \text{ 邻居指针}} + \underbrace{\sum_{l=1}^{l_{\max}} \frac{M \times 4\text{B}}{M^l}}_{\text{高层稀疏边开销}} \approx \mathbf{4D + 8M + 16 \text{ Bytes}}$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>$M$ 的物理权衡</strong>：$M$ 过小（如 $M < 8$）会导致图碎片化并陷入孤岛；$M$ 过大（如 $M > 64$）会引发<strong>内存膨胀 $50\%+$</strong>，且每跳距离计算次数线性增加！
+                        </p>
+                    </div>
+
+                    <!-- Parameter efConstruction Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-arrows-split-up-and-left mr-1"></i> 2. 建图候选队列深度 $efConstruction$ 与收敛边界：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Build Complexity</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            新向量插入时，在各层执行束搜索时维护的动态候选优先队列大小：
+                        </p>
+                        <div class="text-center text-cyan-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{Build Complexity} = \mathcal{O}\big(N \cdot efConstruction \cdot \log N \cdot D\big)$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>边际递减法则</strong>：$efConstruction$ 从 100 增至 200 能显著修复局部短路；但<strong>超过 400 后建图耗时翻倍，而最终 Recall 提升不足 $0.2\%$</strong>（典型的算力浪费）。
+                        </p>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>静态法则</strong>：$M$ 与 $efConstruction$ 是空间与建图成本的买断，决定了图索引的<strong>理论精度上限</strong>！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Query-Time Dynamic Parameter (efSearch) & Production Golden Configurations -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-gauge-high text-accent-indigo"></i>
+                        查询期动态参数 $efSearch$ 与生产级黄金配比矩阵
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Query-Time Dynamics</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        与静态参数不同，<strong>$efSearch$（查询搜索队列宽度）支持在每一次检索请求中动态指定</strong>（例如 `search_params={"ef": 64}`）：
+                    </p>
+
+                    <!-- efSearch Dynamics Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-emerald-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-bolt mr-1"></i> 查询时动态弹性：$efSearch$ 与 QPS/延迟的线性约束：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Runtime Flexibility</span>
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            必须满足 $\mathbf{efSearch \ge TopK}$。查询延迟与 $efSearch$ 呈严格线性正相关：
+                        </p>
+                        <div class="text-center text-emerald-300 text-[8px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{Query Latency} \propto efSearch \cdot M \cdot \text{Cost}_{\text{dist}}, \quad \text{Recall@K} \xrightarrow{efSearch \to \infty} 100\%$$
+                        </div>
+
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>弹性调优范式</strong>：对高实时性业务（推荐 Feed 流）传入 $efSearch=32$ 压降延迟至 $0.5\text{ms}$；对严谨科研/法律问答传入 $efSearch=256$ 换取 $99.9\%$ 召回！
+                        </p>
+                    </div>
+
+                    <!-- 4-Tier Production Golden Configurations Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">业务场景等级</th>
+                                    <th class="p-1 font-bold text-indigo-700">推荐超参数 ($M, efC, efS$)</th>
+                                    <th class="p-1 font-bold text-vector-700">Recall@10</th>
+                                    <th class="p-1 font-bold text-emerald-700">单机 QPS (1536d)</th>
+                                    <th class="p-1 font-bold text-slate-700">单向量内存 (1536d)</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">极速吞吐 (广告/电商推荐)</td>
+                                    <td class="p-1 text-slate-600">$M=16, efC=100, efS=32$</td>
+                                    <td class="p-1 text-cyan-700 font-bold">$92\% \sim 95\%$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$6,000 \sim 10,000$</td>
+                                    <td class="p-1 text-slate-600">$\approx 6.28\text{ KB}$</td>
+                                </tr>
+                                <tr class="bg-vector-50/50">
+                                    <td class="p-1 font-bold text-vector-950 font-sans">通用企业级 (标准 RAG 问答)</td>
+                                    <td class="p-1 text-indigo-700 font-bold">$M=32, efC=200, efS=64$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$98.5\% \sim 99.2\%$</td>
+                                    <td class="p-1 text-emerald-700 font-bold">$3,000 \sim 5,000$</td>
+                                    <td class="p-1 text-slate-600">$\approx 6.41\text{ KB}$</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">高精严谨 (医疗/法律/金融)</td>
+                                    <td class="p-1 text-slate-600">$M=64, efC=400, efS=128$</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">&gt; 99.7%</td>
+                                    <td class="p-1 text-amber-600 font-bold">$1,200 \sim 2,000$</td>
+                                    <td class="p-1 text-rose-600 font-bold">$\approx 6.67\text{ KB}$</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 13 (DiskANN) -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 突破全内存成本墙：DiskANN (To Slide 13)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            HNSW 参数调优实现了毫秒级点查与近乎完美的召回。<strong>但由于全量图指针与向量必须驻留 RAM，当数据规模膨胀至百亿级时，单机内存成本将高达数百万！微软 DiskANN 是如何结合 NVMe SSD 与 Vamana 图将内存成本骤降 80% 的？</strong> 让我们进入下一页 Slide 13！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">12</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[30.0%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="11.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">HNSW 核心超参数调优：M、efConstruction 与 efSearch</span>
+            <a href="13.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="11.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="13.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员掌握 HNSW 三大核心超参数的物理意义与生产调优配比：</span>
+                    “向学员做深度工程实战与超参数剖析：<br/>
+                    1. **两大构建期静态参数（左侧核心）**：<br/>
+                    - **$M$ (最大邻居出度)**：决定图的连通密度。公式推导表明，每条向量除了 $D \times 4\text{B}$ 的原始浮点外，还要额外占用大约 $8M$ 字节的指针开销。生产通常取 $M=16\sim32$，取 $64$ 时召回极高但内存会显著膨胀；<br/>
+                    - **$efConstruction$ (建图搜索宽度)**：建图时候选队列深度。决定了新点插入时找邻居的充分程度。通常设为 $200$。超过 $400$ 之后建图时间翻倍，但召回率增益几乎微乎其微。<br/>
+                    2. **查询期动态参数 $efSearch$（右侧核心）**：<br/>
+                    - 与静态参数不同，$efSearch$ 是**可以在运行时按单次请求动态指定**的！<br/>
+                    - 必须满足 $efSearch \ge \text{TopK}$。调大 $efSearch$ 会扩大搜索宽度使 Recall 逼近 100%，但延迟会线性上升，QPS 相应下降；<br/>
+                    - **三大黄金配置**：推荐 Feed 流用 $M=16, efC=100, efS=32$；标准 RAG 问答用 $M=32, efC=200, efS=64$；医疗金融等高精严谨场景用 $M=64, efC=400, efS=128$。<br/>
+                    3. **引出下文 Slide 13**：HNSW 读写速度和召回极强，但它最大的痛点是**全内存驻留**——当数据量达到数十亿时，内存成本难以承受。**微软 DiskANN 是如何利用 NVMe 固态硬盘与 Vamana 图将内存成本砍掉 80% 的？** 让我们进入下一页 Slide 13！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '13.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '11.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 13 - 超大规模磁盘向量索引：DiskANN (Vamana 图) 与内存-固态异步流水线 (Large-Scale Disk Vector Indexing)</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        vector: {
+                            50: '#f0fdfa',
+                            100: '#ccfbf1',
+                            200: '#99f6e4',
+                            500: '#14b8a6',
+                            600: '#0d9488',
+                            700: '#0f766e',
+                            800: '#115e59',
+                            900: '#134e4a',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            teal: '#0d9488',
+                            sky: '#0284c7',
+                            violet: '#6366f1'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-vector-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发 (Server-Side Development) · 第三单元 第 8 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-vector-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <div class="absolute top-10 left-1/4 w-96 h-96 bg-vector-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 right-1/4 w-96 h-96 bg-accent-indigo/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-vector-50 border border-vector-200 text-vector-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-hard-drive text-vector-600"></i>
+                <span>Part 02 · 核心高维索引算法与量化压缩内核</span>
+            </div>
+            <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                超大规模磁盘向量索引：DiskANN (Vamana 图) 与内存-固态异步流水线
+            </h1>
+            <p class="text-xs md:text-sm font-mono text-slate-600 mt-1 font-semibold">
+                DiskANN Architecture: Vamana Single-Layer Graph, $\alpha$-Slack Edge Pruning, Compressed PQ in RAM &amp; NVMe SSD Async I/O (Subramanya et al., NeurIPS 2019)
+            </p>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-5 mb-2 flex-1">
+            
+            <!-- Left Column: Vamana Graph Topology & alpha-Slack Pruning -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-white p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-circle-nodes text-vector-600"></i>
+                        Vamana 单层图拓扑与 $\alpha$-Slack 长距离捷径剪枝
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-vector-100 border border-vector-200 text-vector-800 font-mono text-[10px] font-bold">Vamana Topology</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        HNSW 的多层跳表若直接落盘，多层跳转会引发<strong>致命的多次 SSD 随机 I/O 放大</strong>。微软 DiskANN 提出<strong>单层稠密网格 + 跨尺度长距离捷径的 Vamana 图</strong>：
+                    </p>
+
+                    <!-- Mathematical Model: alpha-Slack Pruning Equation -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-scissors mr-1"></i> 1. $\alpha$-Slack 松弛剪枝公理 ($\alpha$-Pruning Axiom)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">NeurIPS 2019</span>
+                        </div>
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight">
+                            对基准点 $\vec{v}$ 与候选点 $\vec{p}$，当且仅当满足以下不等式时才保留连边 $(\vec{v}, \vec{p})$：
+                        </p>
+                        <div class="text-center text-amber-300 text-[8.5px] py-0.5 bg-slate-950 rounded border border-slate-800">
+                            $$\text{保留候选点 } \vec{p} \iff \forall \vec{n} \in \text{已选邻居集合}, \quad \mathbf{\alpha \cdot \text{dist}(\vec{v}, \vec{p}) < \text{dist}(\vec{n}, \vec{p})}, \quad (\alpha \ge 1.0)$$
+                        </div>
+                        <p class="text-[7.5px] text-slate-300 font-sans leading-tight">
+                            • <strong>$\alpha = 1.0$ (HNSW 状态)</strong>：退化为严格角度遮蔽，只能保留最近距离方向邻居；<br/>
+                            • <strong>$\alpha > 1.0$ (典型取 $1.2 \sim 1.5$)</strong>：<strong>允许保留跨尺度长距离跨越边（Bridge Edges）</strong>！赋予单层图无需多层跳表即可在全空间“大跨度跃迁”的能力！
+                        </p>
+                    </div>
+
+                    <!-- 2-Pass Vamana Index Build Pipeline -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-cyan-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-arrows-rotate mr-1"></i> 2. 两阶段（Two-Pass）全图拓扑鲁棒性演进：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">Two-Pass Build</span>
+                        </div>
+                        
+                        <div class="space-y-1 text-[7.5px] font-sans">
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-cyan-300">Pass 1 ($\alpha = 1.0$)</strong>: 构建基础局部稠密近邻图，保证微观连通度与局部聚集收敛</span>
+                                <span class="text-[7px] text-cyan-400 font-mono font-bold">局部网格</span>
+                            </div>
+                            <div class="p-1 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                                <span><strong class="font-mono text-emerald-300">Pass 2 ($\alpha = 1.2\sim1.5$)</strong>: 围绕全局质心（Medoid）重构，注入长距离捷径，消除孤岛</span>
+                                <span class="text-[7px] text-emerald-400 font-mono font-bold">全域穿透</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Takeaway -->
+                    <div class="text-[9.5px] text-slate-600 flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-check text-vector-600 text-xs shrink-0"></i>
+                        <span><strong>拓扑革命</strong>：单层 Vamana 图彻底摆脱了层级跳转开销，将图检索所需的随机 I/O 次数压缩至物理极限！</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Right Column: Memory-SSD Layout & Asynchronous I/O Pipeline -->
+            <div class="flex flex-col h-full rounded-2xl border border-slate-200 bg-slate-50 p-5 soft-shadow">
+                <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-200">
+                    <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-server text-accent-indigo"></i>
+                        内存-固态分层布局与 <code>io_uring</code> 异步预取流水线
+                    </h3>
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-bold">Disk Layout &amp; Async I/O</span>
+                </div>
+
+                <div class="flex-1 flex flex-col justify-between space-y-2">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        DiskANN 巧妙将<strong>压缩量化索引常驻内存</strong>，将<strong>完整原始向量与邻接表紧凑编排于 NVMe SSD</strong>：
+                    </p>
+
+                    <!-- Memory vs SSD Layout Schema Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[8.5px] text-slate-300 space-y-1.5">
+                        <div class="flex items-center justify-between text-amber-300 font-bold border-b border-slate-800 pb-0.5">
+                            <span><i class="fa-solid fa-layer-group mr-1"></i> 内存-固态分层物理拓扑 (Tiered Layout)：</span>
+                            <span class="text-[7.5px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-sans">10% RAM + 90% SSD</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-1.5 text-[7.5px] font-sans">
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                                <strong class="text-cyan-300 font-mono block"><i class="fa-solid fa-memory mr-1"></i> RAM 常驻空间 (极小)</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    仅存放 **压缩 PQ 码本索引**（单向量 32~64B）+ 全局中心起始点（Medoid）。用于在内存中执行微秒级邻居粗筛。
+                                </p>
+                            </div>
+                            <div class="p-1.5 rounded bg-slate-800 border border-slate-700 space-y-0.5">
+                                <strong class="text-emerald-300 font-mono block"><i class="fa-solid fa-hard-drive mr-1"></i> NVMe SSD 物理扇区 (4KB 对齐)</strong>
+                                <p class="text-slate-300 leading-tight">
+                                    以 4KB 扇区紧凑连续存放：<strong>未压缩 FP32 原始向量 + $R$ 个邻居 ID 列表</strong>。单次 I/O 即可同步载入向量与邻居！
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Async Beam Search Timeline -->
+                        <p class="text-[7.5px] text-slate-400 font-sans leading-tight pt-0.5">
+                            • <strong>`io_uring` 异步批处理寻道</strong>：内存粗筛选出 $B$ 个候选点 $\to$ 发起 <strong>Linux `io_uring` 异步批量 Direct I/O</strong> $\to$ 仅需 <strong>$3\sim5$ 次 NVMe 跳跃</strong> 即可收敛至 Top-K，耗时 $< 3\text{ms}$！
+                        </p>
+                    </div>
+
+                    <!-- 3-Way Industry Comparison Matrix Table -->
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <table class="w-full text-left text-[8px] font-mono">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                    <th class="p-1 font-bold">检索方案</th>
+                                    <th class="p-1 font-bold text-indigo-700">10 亿向量内存成本 (1536d)</th>
+                                    <th class="p-1 font-bold text-vector-700">Recall@10</th>
+                                    <th class="p-1 font-bold text-emerald-700">P99 查询延迟</th>
+                                    <th class="p-1 font-bold text-slate-700">硬件主要载荷</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-[7.5px]">
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">全内存 HNSW</td>
+                                    <td class="p-1 text-rose-600 font-bold">~ 6.5 TB RAM (极高昂)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&gt; 99.0%</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&lt; 1.5 ms</td>
+                                    <td class="p-1 text-slate-600 font-sans">超大容量 DDR5 RAM</td>
+                                </tr>
+                                <tr>
+                                    <td class="p-1 font-bold text-slate-800 font-sans">全内存 IVF-PQ</td>
+                                    <td class="p-1 text-slate-600">~ 120 GB RAM</td>
+                                    <td class="p-1 text-amber-600 font-bold">90% ~ 94%</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&lt; 2.0 ms</td>
+                                    <td class="p-1 text-slate-600 font-sans">标准服务器 RAM</td>
+                                </tr>
+                                <tr class="bg-vector-50/60 ring-1 ring-vector-500/20">
+                                    <td class="p-1 font-bold text-vector-950 font-sans">微软 DiskANN (SSD)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">仅 ~ 64 GB RAM (省85%+)</td>
+                                    <td class="p-1 text-emerald-700 font-bold">&gt; 98.5%</td>
+                                    <td class="p-1 text-cyan-700 font-bold">~ 2.5 ~ 4.0 ms</td>
+                                    <td class="p-1 text-emerald-700 font-bold font-sans">NVMe PCIe 4.0/5.0 SSD</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Transition to Slide 14 (SCaNN) -->
+                    <div class="p-2 rounded-xl bg-vector-50/80 border border-vector-200 text-[8.5px] text-slate-700 space-y-1">
+                        <span class="font-bold text-vector-900 block"><i class="fa-solid fa-forward text-vector-600 mr-1"></i> 量化精度终极优化：Google SCaNN (To Slide 14)：</span>
+                        <p class="font-sans leading-relaxed text-[8px]">
+                            DiskANN 成功利用 NVMe SSD 攻破了十亿级向量全内存成本墙。<strong>而在量化算法领域，传统 MSE 均方误差存在什么几何缺陷？Google 提出的 SCaNN 各向异性向量量化（Anisotropic Quantization）是如何大幅提升量化内积保真度的？</strong> 让我们进入下一页 Slide 14！
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">13</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-vector-600 h-full w-[32.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <a href="12.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">超大规模磁盘向量索引：DiskANN (Vamana 图)</span>
+            <a href="14.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-vector-50 hover:text-vector-600 hover:border-vector-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="12.html" title="上一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-left text-[11px]"></i>
+                </a>
+                <a href="14.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-vector-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-vector-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-vector-50 border border-vector-200">
+                    <span class="font-bold text-vector-900 block mb-1">🎯 引导学员理解 DiskANN 如何用 NVMe SSD 攻破百亿全内存成本墙：</span>
+                    “向学员做深度算法与硬件存储体系剖析：<br/>
+                    1. **DiskANN 的诞生动机**：<br/>
+                    - 全内存 HNSW 虽快，但十亿 1536d 向量需要吃掉 6.5 TB 内存，服务器硬件成本极其昂贵；<br/>
+                    - 微软研究院在 NeurIPS 2019 发表了 DiskANN，利用现代 NVMe SSD 高达数十万随机 IOPS 的物理特性，将图索引带入‘内存-固态混合存储’时代！<br/>
+                    2. **Vamana 单层图与 $\alpha$-剪枝（左侧核心）**：<br/>
+                    - HNSW 之所以不能直接落盘，是因为它的多层跳表跳转在磁盘上会导致多次昂贵的随机读 I/O；<br/>
+                    - Vamana 创新性地采用**单层图**，通过松弛因子 $\alpha > 1.0$（如 1.2），允许保留跨尺度长距离捷径边（Bridge Edges），不仅消除了多层跳表，还能单层直接大步跨越；<br/>
+                    - **两阶段建图**：第一遍 $\alpha=1.0$ 筑牢局部稠密近邻，第二遍 $\alpha=1.2$ 围绕 Medoid 注入全域长距离捷径。<br/>
+                    3. **内存-NVMe 紧凑排布与异步 I/O（右侧重点）**：<br/>
+                    - **内存（只占 15% 成本）**：仅存压缩 PQ 向量，负责微秒级选出最有希望的下一跳候选；<br/>
+                    - **NVMe 固态（占 85% 成本）**：以 4KB 扇区对齐，同时存放未压缩原始向量与出度邻居列表；<br/>
+                    - 结合 Linux `io_uring` 异步批处理，平均只需 3~5 次 NVMe 扇区读取即可完成检索，单次查询仅耗时 2~3ms，Recall 依然稳定在 98.5% 以上！<br/>
+                    4. **引出下文 Slide 14**：DiskANN 解决了磁盘图索引。在量化算法方面，**Google 开源的 SCaNN 是如何通过各向异性量化（Anisotropic Quantization）在相同内存下将内积精度再次推向新高度的？** 让我们进入下一页 Slide 14！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '14.html';
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '12.html';
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
