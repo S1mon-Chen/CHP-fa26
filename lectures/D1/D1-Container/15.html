@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 15 - Overlay2 读写底层机制：写时复制（CoW）与写时追加（Copy-up） · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-layer-group text-indigo-600"></i>
+                <span>Part 03 · 读写机制与写时复制</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-amber-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-file-shield text-indigo-600"></i>
+                <span>OverlayFS Mechanics: Read Lookup, Copy-up &amp; Whiteout Deletion</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        Overlay2 读写底层机制：写时复制（CoW）与白障删除
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        拆解 Linux 内核文件透视查找、Copy-up 首写惩罚与 Whiteout 字符设备隐藏机制
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-indigo-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-arrows-split-up-and-left text-indigo-400"></i>
+                        <span>CoW + Copy-up + Whiteout</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3 Core IO Scenarios Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3.5 my-auto">
+            
+            <!-- Scenario 1: Read Lookup (读操作透视) -->
+            <div class="p-3.5 rounded-2xl border border-blue-200 bg-gradient-to-b from-blue-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-blue-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-bold font-mono">01</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-blue-950 font-sans">读操作 (Read Lookup)</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Top-Down 透视判定</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">自顶向下</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        容器内进程发起读请求时，Linux 内核自顶向下进行文件查找：
+                    </p>
+
+                    <div class="space-y-1.5 text-[10px] font-mono">
+                        <div class="p-1.5 rounded-lg bg-white border border-blue-100 text-slate-700 space-y-0.5">
+                            <span class="text-blue-900 font-bold block">Case A: 仅存在于 UpperDir</span>
+                            <span class="text-slate-500">$\to$ 直接从 UpperDir 读取新建文件。</span>
+                        </div>
+                        <div class="p-1.5 rounded-lg bg-white border border-blue-100 text-slate-700 space-y-0.5">
+                            <span class="text-blue-900 font-bold block">Case B: 仅存在于 LowerDir</span>
+                            <span class="text-slate-500">$\to$ 透视穿透读取只读镜像层文件。</span>
+                        </div>
+                        <div class="p-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 space-y-0.5">
+                            <span class="text-amber-900 font-bold block">Case C: 两层均存在同名文件</span>
+                            <span class="text-slate-600">$\to$ <strong>UpperDir 文件完全遮蔽 (Hide)</strong> 底层文件。</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-blue-100 font-mono text-[9.5px] text-blue-900 bg-blue-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>开销：仅在首次查找时产生微秒级穿透遍历</span>
+                    <i class="fa-solid fa-magnifying-glass text-blue-600"></i>
+                </div>
+            </div>
+
+            <!-- Scenario 2: Write & Copy-up (修改操作写时追加) -->
+            <div class="p-3.5 rounded-2xl border border-amber-200 bg-gradient-to-b from-amber-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-amber-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center text-xs font-bold font-mono">02</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-amber-950 font-sans">修改操作 (Copy-up)</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Write / Modify Workflow</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">原子拷贝</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        当容器首次尝试修改 LowerDir 中的只读文件（如 <code>/etc/hosts</code>）时：
+                    </p>
+
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9.5px] space-y-1">
+                        <div class="text-amber-400 font-bold">1. 触发 Copy-up 流程：</div>
+                        <div class="text-slate-300 pl-2">内核将目标文件<strong>完整拷贝</strong>至 <code>workdir</code> 暂存；</div>
+                        <div class="text-amber-400 font-bold">2. 原子重命名生效：</div>
+                        <div class="text-slate-300 pl-2">原子重命名至 <code>upperdir</code>，后续写操作全部落地读写层；</div>
+                        <div class="text-emerald-400 font-bold">3. 镜像层保持纯净：</div>
+                        <div class="text-slate-300 pl-2">LowerDir 只读层物理文件毫发无损！</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-amber-100 font-mono text-[9.5px] text-amber-900 bg-amber-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>代价：首次写必须全量拷贝整个物理文件</span>
+                    <i class="fa-solid fa-copy text-amber-600"></i>
+                </div>
+            </div>
+
+            <!-- Scenario 3: Deletion & Whiteout (删除与白障屏蔽) -->
+            <div class="p-3.5 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-rose-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center text-xs font-bold font-mono">03</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-rose-950 font-sans">删除操作 (Whiteout)</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Delete / Remove Mechanics</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded">白障遮蔽</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        当容器执行 <code>rm -f /usr/bin/python</code> 删除只读层已存在的文件时：
+                    </p>
+
+                    <div class="space-y-1.5 text-[10px] font-mono">
+                        <div class="p-2 rounded-xl bg-slate-950 text-slate-200 space-y-0.5">
+                            <span class="text-rose-400 font-bold block"># 内核创建特殊字符设备文件：</span>
+                            <span class="text-slate-300">mknod &lt;upper&gt;/usr/bin/python <strong>c 0 0</strong></span>
+                            <span class="text-slate-500 block text-[9px]">设备号 0/0 的 Whiteout 节点使文件在 MergedDir 隐形</span>
+                        </div>
+                        <div class="p-1.5 rounded-lg bg-rose-50 border border-rose-100 text-rose-950 text-[9.5px]">
+                            <strong>删除目录</strong>：为 UpperDir 目录添加扩展属性<br/><code>trusted.overlay.opaque = "y"</code>（不透明目录）。
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-rose-100 font-mono text-[9.5px] text-rose-900 bg-rose-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>真相：物理文件依然在 LowerDir，但联合视图不可见</span>
+                    <i class="fa-solid fa-eye-slash text-rose-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Section 2: Copy-up Penalty & Volume Necessity Callout -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3.5 mt-2">
+            
+            <!-- Left Warning Box: The First-Write Penalty (7 Cols) -->
+            <div class="md:col-span-7 p-3 rounded-2xl bg-amber-500/10 border border-amber-300 text-amber-950 font-sans text-xs flex items-start gap-3">
+                <div class="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center font-bold text-sm shrink-0 font-mono mt-0.5">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                </div>
+                <div class="space-y-1">
+                    <div class="flex items-center gap-2">
+                        <h4 class="font-bold text-xs text-amber-950">生产性能警示：首写惩罚（The First-Write Penalty）</h4>
+                        <span class="text-[9px] font-mono bg-amber-200 text-amber-900 px-1.5 py-0.2 rounded font-bold">高 I/O 陷阱</span>
+                    </div>
+                    <p class="text-[10.5px] text-amber-900 leading-relaxed">
+                        若只读层存在一个 <strong>10GB 的大文件</strong>（如数据库主库或模型权重），容器内哪怕只修改其<strong>第 1 个字节</strong>，Linux 内核也会<strong>强制把整整 10GB 数据完整拷贝到 UpperDir</strong>，造成严重的磁盘 I/O 阻塞与瞬时延迟毛刺！
+                    </p>
+                </div>
+            </div>
+
+            <!-- Right Solution Box: Why Volumes are Mandatory (5 Cols) -->
+            <div class="md:col-span-5 p-3 rounded-2xl bg-indigo-900 text-indigo-100 font-mono text-xs flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-1 border-b border-indigo-800 text-emerald-400 font-bold text-[11px] mb-1">
+                        <span class="flex items-center gap-1.5">
+                            <i class="fa-solid fa-hard-drive"></i>
+                            <span>架构解法：为什么必须使用 Volume？</span>
+                        </span>
+                        <span class="text-[9px] bg-indigo-800 text-cyan-300 px-1.5 py-0.5 rounded">Bypass OverlayFS</span>
+                    </div>
+                    <p class="text-[10px] text-slate-300 font-sans leading-snug">
+                        数据库（MySQL/Redis）与日志绝对<strong>不能写在容器层</strong>！使用 <strong>Volume 挂载可直接直通宿主物理文件系统</strong>，绕过 Overlay2 的 Copy-up 开销，获得原生裸盘 I/O 性能。
+                    </p>
+                </div>
+                <div class="pt-1 text-[9px] text-emerald-400 flex items-center justify-between border-t border-indigo-800 mt-1">
+                    <span>原生 I/O 性能：$\text{IOPS}_{\text{Volume}} \gg \text{IOPS}_{\text{Overlay2 CoW}}$</span>
+                    <i class="fa-solid fa-bolt text-xs"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-layer-group"></i>
+                    </span>
+                    <div>
+                        <span class="text-indigo-400 font-bold block text-xs font-sans">底层法则：只读层保安全共享，读写层承载临时变更，白障设备实现逻辑删除</span>
+                        <span class="text-slate-400 text-[9.5px]">理解了分层与写时复制原理后，在编写 Dockerfile 时如何排布指令才能最大化利用缓存并避免生成庞大的垃圾层？让我们翻到 <strong>Slide 16：Dockerfile 构建剖析与分层缓存优化</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">CoW 物理闭环 · 进阶构建</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">15</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[37.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 14.html -->
+            <a href="14.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">写时复制 (CoW) 与白障机制</span>
+            <!-- 下一页：无前导零 16.html -->
+            <a href="16.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="16.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员理解 CoW、Copy-up 与 Whiteout 的 Linux 底层实现细节与性能陷阱：</span>
+                    “在上一页中，我们搞清了 Overlay2 的四元目录拓扑。现在让我们来看看容器运行过程中，Linux 内核是如何处理三类核心 I/O 的：<br/>
+                    1. **读操作（Read Lookup）**：自顶向下透视。如果读写层有就读读写层；没有就向下穿透到只读层。如果两层都有同名文件，UpperDir 会自然遮蔽底层文件。<br/>
+                    2. **写与修改（Copy-up 机制）**：<br/>
+                    - 当容器第一次要修改只读层的一个文件时，内核绝不会去动只读层；<br/>
+                    - 而是触发 **Copy-up 动作**：将该文件从 `lowerdir` 完整拷贝到 `workdir` 进行暂存和原子校验，然后再重命名移动到 `upperdir`，最后再对 `upperdir` 里的这个副本进行修改！<br/>
+                    - **生产线上大坑（首写惩罚）**：如果容器镜像里放了一个 5GB 的大文件，容器第一次修改哪怕 1 字节，也会产生 5GB 的全量磁盘拷贝，导致严重的 I/O 阻塞！这也是为什么生产数据库必须使用 **Volume 卷挂载（Bypass OverlayFS）** 的物理原因！<br/>
+                    3. **删除操作（Whiteout 机制）**：<br/>
+                    - 如果你在容器里删除了原本属于镜像层的文件，底层镜像文件真的被删掉了吗？当然没有！只读层不可篡改；<br/>
+                    - Linux 内核会在 `upperdir` 对应的路径下创建一个特殊的**字符设备文件（主次设备号 0/0，即 Whiteout 白障）**。联合挂载看到这个白障后，就会在 `merged` 视图中将该文件隐藏！<br/>
+                    4. **引出下文 Slide 16**：掌握了分层和 CoW 之后，我们在日常写 Dockerfile 时，指令的先后顺序、多层堆叠以及缓存命中法则究竟该如何优化？让我们翻到 Slide 16 学习 **Dockerfile 构建剖析与分层缓存优化**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '16.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '14.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 12 - 容器安全性防御：Capabilities 裁剪与 Seccomp 过滤 · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-rose-500 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-shield-halved text-rose-600"></i>
+                <span>Part 02 · 权限裁剪与系统调用沙箱</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-rose-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-rose-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-amber-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-1.5">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-lock text-rose-600"></i>
+                <span>Defense in Depth: Linux Capabilities &amp; Seccomp-BPF Sandbox</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        容器安全性防御：Capabilities 裁剪与 Seccomp 过滤
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        粉碎“全能 Root”特权幻觉：基于最小权限原则的系统调用白名单与容器逃逸防御
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-rose-400 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-user-shield text-rose-400"></i>
+                        <span>最小特权 · 纵深防御</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Danger Alert: Why --privileged is hazardous -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2.5">
+            <div class="p-2.5 rounded-xl border border-rose-200 bg-rose-50/60 soft-shadow flex flex-col md:flex-row items-start md:items-center justify-between gap-2.5">
+                <div class="flex items-start gap-2.5">
+                    <div class="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 font-mono">
+                        <i class="fa-solid fa-skull"></i>
+                    </div>
+                    <div>
+                        <span class="text-xs font-bold text-rose-950 block">严禁在生产开启 <code>--privileged</code> 特权容器！</span>
+                        <p class="text-[10.5px] text-rose-800 leading-snug mt-0.5">
+                            特权容器会瞬间绕过所有 AppArmor/Seccomp 限制并赋满所有 Capabilities。容器内用户可直接访问宿主机 <code>/dev</code> 裸设备，通过 <code>nsenter</code> 或挂载宿主盘实现<strong>秒级容器逃逸（Container Escape）</strong>！
+                        </p>
+                    </div>
+                </div>
+                <div class="shrink-0 bg-white/90 px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 font-mono text-[9.5px] font-bold">
+                    防线：Capabilities + Seccomp 双重绞杀
+                </div>
+            </div>
+        </div>
+
+        <!-- Core 2-Column Dual-Security Pillars: Capabilities & Seccomp -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Left: Linux Capabilities (6 Cols) -->
+            <div class="md:col-span-6 p-4 rounded-2xl border border-amber-200 bg-gradient-to-b from-amber-50/50 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-amber-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-amber-600 text-white flex items-center justify-center text-xs shadow-sm font-mono font-bold">
+                                CAP
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-amber-950 font-sans">Linux Capabilities 权限细粒度拆解</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">告别 All-or-Nothing 粗暴特权模型</p>
+                            </div>
+                        </div>
+                        <span class="text-[9.5px] font-mono font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">权限细粒度控制</span>
+                    </div>
+
+                    <!-- Cap Table / Breakdown -->
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[10px] space-y-1.5 mb-2">
+                        <div class="text-amber-400 font-bold flex items-center justify-between">
+                            <span># Docker 默认安全基线策略：</span>
+                            <span class="text-slate-400 text-[9px]">40+ 项中仅保留 ~14 项</span>
+                        </div>
+                        <div class="space-y-1 text-[9.5px]">
+                            <div class="flex items-center justify-between text-emerald-300">
+                                <span>保留项（常规必须）：</span>
+                                <code>CHOWN, NET_BIND_SERVICE, SETUID, KILL</code>
+                            </div>
+                            <div class="flex items-center justify-between text-rose-400 border-t border-slate-800 pt-1">
+                                <span>禁用项（高危破坏）：</span>
+                                <code>SYS_ADMIN, NET_ADMIN, SYS_RAWIO, SYS_PTRACE</code>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1.5 text-[11px] text-slate-700 font-sans leading-relaxed">
+                        <div class="p-2 rounded-lg bg-amber-50/80 border border-amber-100">
+                            <div class="font-bold text-amber-950 flex items-center gap-1.5 mb-0.5">
+                                <i class="fa-solid fa-sliders text-amber-600"></i>
+                                <span>生产最佳实践：先 Drop All，再按需 Add</span>
+                            </div>
+                            <div class="p-1.5 bg-slate-900 text-slate-200 rounded font-mono text-[9.5px] mt-1">
+                                <span class="text-slate-400">$ docker run </span><span class="text-rose-400">--cap-drop=ALL</span><span class="text-emerald-400"> --cap-add=NET_BIND_SERVICE</span><span class="text-slate-300"> nginx</span>
+                            </div>
+                            <p class="text-[10px] text-slate-600 mt-1 leading-tight">
+                                即使进程被黑客利用漏洞攻陷，攻击者在容器内也无法加载内核模块、无法修改主机网络、无法嗅探其他进程！
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-amber-100 font-mono text-[10px] text-amber-900 flex items-center justify-between bg-amber-50/60 p-2 rounded-lg">
+                    <span>规则：按需授予，绝不开放多余特权</span>
+                    <i class="fa-solid fa-key text-amber-600"></i>
+                </div>
+            </div>
+
+            <!-- Right: Seccomp-BPF (6 Cols) -->
+            <div class="md:col-span-6 p-4 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-50/50 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-rose-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-rose-600 text-white flex items-center justify-center text-xs shadow-sm font-mono font-bold">
+                                SEC
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-rose-950 font-sans">Seccomp-BPF 系统调用白名单防御</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">Secure Computing Mode 内核级拦截</p>
+                            </div>
+                        </div>
+                        <span class="text-[9.5px] font-mono font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">Syscall 白名单</span>
+                    </div>
+
+                    <!-- Seccomp Working Model Box -->
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[10px] space-y-1.5 mb-2">
+                        <div class="text-rose-400 font-bold flex items-center justify-between">
+                            <span># Seccomp Profile 拦截判定流程：</span>
+                            <span class="text-slate-400 text-[9px]">基于 cBPF 指令过滤</span>
+                        </div>
+                        <div class="text-slate-300 text-[9.5px] leading-relaxed">
+                            进程发起系统调用 $\to$ 进入内核态入口 $\to$ Seccomp 检查规则 $\to$
+                        </div>
+                        <div class="grid grid-cols-3 gap-1 text-[9px] text-center pt-0.5">
+                            <span class="bg-emerald-950 text-emerald-400 border border-emerald-800 p-1 rounded">SCMP_ACT_ALLOW<br/>放行</span>
+                            <span class="bg-amber-950 text-amber-300 border border-amber-800 p-1 rounded">SCMP_ACT_ERRNO<br/>返回 EPERM 拒绝</span>
+                            <span class="bg-rose-950 text-rose-400 border border-rose-800 p-1 rounded">SCMP_ACT_KILL<br/>直接斩杀进程</span>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1.5 text-[11px] text-slate-700 font-sans leading-relaxed">
+                        <div class="p-2 rounded-lg bg-rose-50/80 border border-rose-100">
+                            <div class="font-bold text-rose-950 flex items-center gap-1.5 mb-0.5">
+                                <i class="fa-solid fa-ban text-rose-600"></i>
+                                <span>阻断绝大多数未知内核提权 0-Day 漏洞</span>
+                            </div>
+                            <p class="text-[10px] text-slate-600 leading-tight">
+                                Linux 拥有 300+ 个系统调用，Docker 默认配置的 Seccomp 策略禁用了其中 <strong>44+ 个冷门高危系统调用</strong>（如 <code>kexec_load</code>, <code>reboot</code>, <code>iopl</code>, <code>keyctl</code>），从源头斩断提权攻击面！
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-rose-100 font-mono text-[10px] text-rose-900 flex items-center justify-between bg-rose-50/60 p-2 rounded-lg">
+                    <span>生效方式：声明 JSON Profile 并在启动时挂载</span>
+                    <i class="fa-solid fa-file-shield text-rose-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- 3 Security Defensive Layers Overview -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 font-mono text-xs">
+            
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-users"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">Rootless 容器运行</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">配合 User Namespace<br/>即使逃逸也仅获得普通用户权限</p>
+                </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-shield-virus"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">AppArmor / SELinux</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">强制访问控制 (MAC)<br/>限制容器对敏感文件和挂载点的读写</p>
+                </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-eye"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">运行时安全审计</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">Falco / eBPF 监控<br/>毫秒级告警非法 Syscall 调用与越权</p>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-flag-checkered"></i>
+                    </span>
+                    <div>
+                        <span class="text-rose-400 font-bold block text-xs font-sans">Part 02 总结：Namespaces 隔视图、Cgroups 限配额、Capabilities 与 Seccomp 铸安全</span>
+                        <span class="text-slate-400 text-[9.5px]">掌握了底层沙箱的物理边界后，应用的文件系统环境是如何打包为镜像分层下发的？让我们迈入 <strong>Part 03（Slide 13~19）：镜像分层与现代化构建</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">Part 02 完美收官 · 开启 Part 03</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">12</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-rose-500 h-full w-[30%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 11.html -->
+            <a href="11.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Capabilities 裁剪与 Seccomp 过滤</span>
+            <!-- 下一页：无前导零 13.html -->
+            <a href="13.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="13.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-rose-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-rose-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-rose-50 border border-rose-200">
+                    <span class="font-bold text-rose-900 block mb-1">🎯 引导学员理解容器多层纵深防御与生产安全加固：</span>
+                    “在攻克了 Namespace 隔离与 Cgroups 配额后，很多工程师会忽视一个致命问题：**容器内的进程如果使用 root 用户运行，它到底有多大权力？**<br/>
+                    1. **Linux Capabilities 权限细化**：<br/>
+                    - 传统的 Linux 权限模型是全有或全无（要么 UID 0 要么非 root）；<br/>
+                    - Linux 内核引入 Capabilities 将 root 特权拆解为 40 多项小权限。Docker 默认裁剪掉了绝大部分高危权限，比如 `CAP_SYS_ADMIN`（防止修改内核与挂载文件系统）、`CAP_NET_ADMIN`（防止修改宿主网络路由）；<br/>
+                    - **生产铁律**：永远推荐使用 `--cap-drop=ALL` 丢弃所有权限，仅按需添加业务必需的特权。<br/>
+                    2. **Seccomp-BPF 系统调用白名单防御**：<br/>
+                    - 即使给了一个普通权限，攻击者可能利用未修补的 Linux 内核系统调用 0-Day 漏洞（如 Dirty COW、eBPF 提权）直接穿透内核；<br/>
+                    - Seccomp-BPF 充当内核入口前的‘保安’。Docker 默认内置了一个 JSON 白名单 Profile，直接禁用了 40 多个极其冷门且容易出漏洞的系统调用（如 `reboot`, `kexec_load`），使攻击者即便攻入进程也无法调用非法指令！<br/>
+                    3. **总结 Part 02 & 承接 Part 03**：<br/>
+                    - 到这里，我们已经把 Linux 容器的底层四大件全部学完：**Namespaces（隔离视图） + Cgroups（限制物理配额） + Capabilities & Seccomp（安全防线）**！<br/>
+                    - 那么，容器启动时所运行的根目录文件系统（Rootfs）到底从何而来？为什么镜像能够做到跨机器极速分发与秒级复用？让我们正式开启 **Part 03：镜像分层与现代化构建（Slide 13~19）**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '13.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '11.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

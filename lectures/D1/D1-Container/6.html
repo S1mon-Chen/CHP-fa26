@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 06 - Linux Namespace 隔离机制概览 · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cloud-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-600 text-xs font-mono font-medium">
+                <i class="fa-solid fa-cube text-cloud-600"></i>
+                <span>Part 01 · 容器底层本质与隔离</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cloud-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-blue-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-cloud-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-network-wired text-blue-600"></i>
+                <span>Kernel Abstraction: Process View Boundary</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        Linux Namespace 隔离机制概览与核心系统调用
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        从内核 task_struct 关联指针到 clone / unshare / setns 三大系统调用的底层操控
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-cyan-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-gears text-cyan-400"></i>
+                        <span>三大系统调用联动</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Core 3 System Calls Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3.5 my-auto">
+            
+            <!-- Syscall 1: clone() -->
+            <div class="p-4 rounded-2xl border border-blue-200 bg-gradient-to-b from-blue-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-blue-100 mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xs shadow-sm font-mono">
+                                01
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-blue-950 font-mono">clone()</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">创建隔离新进程</p>
+                            </div>
+                        </div>
+                        <span class="text-[10px] font-mono font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">诞生即隔离</span>
+                    </div>
+
+                    <div class="space-y-2 text-xs text-slate-700 leading-relaxed font-sans">
+                        <p class="text-[11px] text-slate-600">
+                            通过向系统调用传入标志位（Flags），创建出直接运行于<strong>全新 Namespace</strong> 视图下的子进程。
+                        </p>
+                        <div class="p-2.5 rounded-xl bg-slate-900 text-slate-200 font-mono text-[10px] space-y-1">
+                            <span class="text-emerald-400 block">// C 语言底层调用</span>
+                            <span class="text-slate-400">int pid = clone(child_fn,</span>
+                            <span class="text-amber-300 ml-4">child_stack,</span>
+                            <span class="text-cyan-300 ml-4 font-bold">CLONE_NEWPID |</span>
+                            <span class="text-cyan-300 ml-4 font-bold">CLONE_NEWNET |</span>
+                            <span class="text-cyan-300 ml-4 font-bold">CLONE_NEWNS,</span>
+                            <span class="text-slate-400 ml-4">NULL);</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-blue-100 font-mono text-[10px] text-blue-800 flex items-center justify-between bg-blue-50/60 p-2 rounded-lg">
+                    <span>应用：容器启动时的初始化进程创建</span>
+                    <i class="fa-solid fa-baby text-blue-600"></i>
+                </div>
+            </div>
+
+            <!-- Syscall 2: unshare() -->
+            <div class="p-4 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-indigo-100 mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xs shadow-sm font-mono">
+                                02
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-indigo-950 font-mono">unshare()</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">脱离原有空间并新建</p>
+                            </div>
+                        </div>
+                        <span class="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">原地脱离</span>
+                    </div>
+
+                    <div class="space-y-2 text-xs text-slate-700 leading-relaxed font-sans">
+                        <p class="text-[11px] text-slate-600">
+                            允许<strong>当前正在运行的进程</strong>直接脱离原先共享的 Namespace，无需 fork 新进程即刻建立私有空间。
+                        </p>
+                        <div class="p-2.5 rounded-xl bg-slate-900 text-slate-200 font-mono text-[10px] space-y-1">
+                            <span class="text-emerald-400 block">// C 语言与 CLI 对应</span>
+                            <span class="text-slate-400">unshare(</span>
+                            <span class="text-cyan-300 ml-2 font-bold">CLONE_NEWPID |</span>
+                            <span class="text-cyan-300 ml-2 font-bold">CLONE_NEWNS</span>
+                            <span class="text-slate-400">);</span>
+                            <div class="pt-1 text-slate-500 border-t border-slate-800 text-[9.5px]">
+                                $ unshare -p -m --fork bash
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-indigo-100 font-mono text-[10px] text-indigo-900 flex items-center justify-between bg-indigo-50/60 p-2 rounded-lg">
+                    <span>应用：纯命令行沙盒模拟与即时脱离</span>
+                    <i class="fa-solid fa-arrow-right-from-bracket text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Syscall 3: setns() -->
+            <div class="p-4 rounded-2xl border border-cloud-300 bg-gradient-to-b from-cloud-50/80 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-cloud-200 mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-cloud-600 text-white flex items-center justify-center text-xs shadow-sm font-mono">
+                                03
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-cloud-950 font-mono">setns()</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">加入已存在的空间</p>
+                            </div>
+                        </div>
+                        <span class="text-[10px] font-mono font-bold text-cloud-800 bg-cloud-100 px-2 py-0.5 rounded-full border border-cloud-200">加入已有</span>
+                    </div>
+
+                    <div class="space-y-2 text-xs text-slate-700 leading-relaxed font-sans">
+                        <p class="text-[11px] text-slate-600">
+                            将当前进程<strong>挂接到目标已有 Namespace</strong> 中，是实现进入容器执行命令与网络调试的内核基石。
+                        </p>
+                        <div class="p-2.5 rounded-xl bg-slate-900 text-slate-200 font-mono text-[10px] space-y-1">
+                            <span class="text-emerald-400 block">// 通过 proc 文件描述符加入</span>
+                            <span class="text-slate-400">int fd = open(</span>
+                            <span class="text-amber-300 ml-2">"/proc/&lt;pid&gt;/ns/net"</span><span class="text-slate-400">, O_RDONLY);</span>
+                            <span class="text-cyan-300 font-bold block">setns(fd, CLONE_NEWNET);</span>
+                            <div class="pt-1 text-slate-500 border-t border-slate-800 text-[9.5px]">
+                                底层驱动: <code>docker exec</code> / <code>nsenter</code>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-cloud-200 font-mono text-[10px] text-cloud-900 flex items-center justify-between bg-cloud-100/70 p-2 rounded-lg font-bold">
+                    <span>应用：<code>docker exec</code> 与 Sidecar 注入</span>
+                    <i class="fa-solid fa-right-to-bracket text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Kernel Anatomy & /proc/pid/ns/ Inspector -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3 mt-2 font-mono">
+            
+            <!-- Left: Kernel Data Structure Anatomy (6 Cols) -->
+            <div class="md:col-span-6 p-3 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-xs flex flex-col justify-between">
+                <div class="flex items-center justify-between pb-1.5 border-b border-slate-800 text-emerald-400 font-bold">
+                    <span class="flex items-center gap-1.5">
+                        <i class="fa-brands fa-linux"></i>
+                        <span>内核视角：<code>task_struct</code> 与 <code>nsproxy</code></span>
+                    </span>
+                    <span class="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded">Kernel Inode 绑定</span>
+                </div>
+                <div class="text-[10.5px] text-slate-400 space-y-1.5 mt-2">
+                    <p class="text-slate-300">Linux 内核通过每一个进程的 PCB 结构体 <code>task_struct</code> 指向 <code>nsproxy</code> 代理结构：</p>
+                    <div class="bg-slate-950 p-2 rounded border border-slate-800 text-[10px] text-slate-300">
+                        <span class="text-purple-400">struct task_struct</span> { ...<br/>
+                        &nbsp;&nbsp;<span class="text-cyan-400">struct nsproxy *nsproxy;</span> <span class="text-slate-500">// 包含所有 7 维 ns 指针</span><br/>
+                        };
+                    </div>
+                    <p class="text-[10px] text-slate-500">
+                        只要两个进程的 <code>nsproxy</code> 内部成员指向相同的 Namespace 结构体对象，它们就处于同一个隔离世界中。
+                    </p>
+                </div>
+            </div>
+
+            <!-- Right: /proc/[pid]/ns/ File System Inspection (6 Cols) -->
+            <div class="md:col-span-6 p-3 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-xs flex flex-col justify-between">
+                <div class="flex items-center justify-between pb-1.5 border-b border-slate-800 text-cyan-400 font-bold">
+                    <span class="flex items-center gap-1.5">
+                        <i class="fa-solid fa-folder-tree"></i>
+                        <span>文件系统映射：<code>/proc/[pid]/ns/</code> 链接</span>
+                    </span>
+                    <span class="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded">一切皆文件</span>
+                </div>
+                <div class="text-[10.5px] text-slate-400 space-y-1 mt-1 font-mono">
+                    <p class="text-slate-500">$ ls -l /proc/$$/ns/</p>
+                    <div class="grid grid-cols-2 gap-x-2 text-[10px] text-slate-300">
+                        <p>cgroup -> <span class="text-amber-400">cgroup:[4026531835]</span></p>
+                        <p>ipc&nbsp;&nbsp;&nbsp;&nbsp;-> <span class="text-cyan-400">ipc:[4026531839]</span></p>
+                        <p>mnt&nbsp;&nbsp;&nbsp;&nbsp;-> <span class="text-emerald-400">mnt:[4026531840]</span></p>
+                        <p>net&nbsp;&nbsp;&nbsp;&nbsp;-> <span class="text-purple-400">net:[4026531992]</span></p>
+                        <p>pid&nbsp;&nbsp;&nbsp;&nbsp;-> <span class="text-blue-400">pid:[4026531836]</span></p>
+                        <p>user&nbsp;&nbsp;&nbsp;-> <span class="text-rose-400">user:[4026531837]</span></p>
+                    </div>
+                    <p class="text-[10px] text-slate-500 pt-1 border-t border-slate-800">
+                        中括号内的数字即该 Namespace 的 Inode 编号。Inode 相同即代表共享该维度空间！
+                    </p>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-cloud-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-lightbulb"></i>
+                    </span>
+                    <div>
+                        <span class="text-cyan-400 font-bold block text-xs font-sans">本质提炼：Namespace 不是物理实体，而是 Linux 内核在全局资源结构上附加的“视图过滤指针”</span>
+                        <span class="text-slate-400 text-[9.5px]">通过 <code>clone()</code> 创建、<code>unshare()</code> 脱离、<code>setns()</code> 挂接，运行时能以极低成本动态操纵进程的资源可见性边界。</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">内核级视图过滤 · 零性能衰减</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">06</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cloud-600 h-full w-[15%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 5.html -->
+            <a href="5.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cloud-50 hover:text-cloud-600 hover:border-cloud-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Linux Namespace 机制概览</span>
+            <!-- 下一页：无前导零 7.html -->
+            <a href="7.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cloud-50 hover:text-cloud-600 hover:border-cloud-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="7.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cloud-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cloud-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cloud-50 border border-cloud-200">
+                    <span class="font-bold text-cloud-900 block mb-1">🎯 引导学员理解 Namespace 的内核原理与系统调用：</span>
+                    “在 Slide 05 中我们提到，Namespace 是 Linux 提供的一副‘VR 眼镜’。现在我们要从 C 语言系统调用和内核数据结构来白盒化拆解这套机制：<br/>
+                    1. **三大核心系统调用（必须牢记）**：<br/>
+                    - **`clone()`**：标准 `fork()` 的进阶版，通过传入 `CLONE_NEWPID`、`CLONE_NEWNET` 等 flag，让子进程一出生就拥有私有的隔离空间。<br/>
+                    - **`unshare()`**：当前进程如果已经运行了，调用它可以脱离原空间，自己建立一套新的 Namespace。<br/>
+                    - **`setns()`**：极其关键！它是 `docker exec` 和 `nsenter` 的底层机理。我们只要通过文件描述符打开目标容器的 `/proc/<pid>/ns/net` 等节点，再调用 `setns()`，当前 bash 就能‘瞬移’进容器的网络或进程命名空间进行排错调试！<br/>
+                    2. **Linux 内核中的物理本质**：<br/>
+                    - 每个进程在内核中都是一个 `task_struct`，里面有一个 `nsproxy` 指针。<br/>
+                    - 我们在 `/proc/[pid]/ns/` 看到的每一个软链接，其指向的 `net:[4026531992]` 就是内核中该 Namespace 的 inode 编号。如果两个进程的 inode 编号一致，说明它们就在同一个隔离网络或挂载点下！<br/>
+                    3. **引出下文 Slide 07**：那么 Linux 到底支持哪几种维度的 Namespace 隔离？接下来让我们翻到 Slide 07，逐一深入拆解 6+1 维核心 Linux Namespaces！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '7.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '5.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

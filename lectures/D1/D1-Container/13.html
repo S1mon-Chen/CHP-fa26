@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 13 - 容器镜像的本质：Rootfs 构成与 OCI 镜像规范 · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-layer-group text-indigo-600"></i>
+                <span>Part 03 · 镜像分层与现代化构建</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-cyan-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-box-archive text-indigo-600"></i>
+                <span>Storage Foundation: Rootfs Anatomy &amp; OCI Image Specification</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        容器镜像的本质：Rootfs 构成与 OCI 镜像规范
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        剖析“无内核用户态根目录”物理构成，深度解构 Manifest 清单、Config 配置与分层 Tarball 拓扑
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-indigo-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-fingerprint text-indigo-400"></i>
+                        <span>内容寻址 · OCI v1.1 标准</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 1: Rootfs Definition vs Traditional OS -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-3">
+            <div class="p-3.5 rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50/70 via-white to-blue-50/50 soft-shadow flex flex-col md:flex-row items-center justify-between gap-4">
+                <div class="flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0 font-mono shadow-sm">
+                        <i class="fa-solid fa-folder-tree"></i>
+                    </div>
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <h3 class="text-xs md:text-sm font-bold text-indigo-950 font-sans">Rootfs（根文件系统）：容器“自包含世界”的物理载体</h3>
+                            <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-mono font-bold">用户态自给自足</span>
+                        </div>
+                        <p class="text-[11px] text-slate-600 leading-snug mt-1">
+                            Rootfs 包含了一个操作系统在<strong>用户态</strong>运行所需的所有标准目录与文件（<code>/bin</code>, <code>/etc</code>, <code>/lib</code>, <code>/usr</code>, <code>/var</code>）。<br/>
+                            <strong class="text-indigo-900">核心本质</strong>：Rootfs <strong>仅提供运行环境所需的文件与动态依赖库，绝不包含 Linux 内核（Kernel）</strong>！所有容器无条件共享宿主机的 Linux 内核调度与系统调用。
+                        </p>
+                    </div>
+                </div>
+                <div class="shrink-0 bg-slate-900 text-emerald-400 px-3 py-2 rounded-xl border border-slate-800 font-mono text-[10.5px] text-center shadow-inner">
+                    <span class="text-slate-400 block text-[9.5px]">跨发行版运行秘诀</span>
+                    <span>Ubuntu 宿主机 $\rightleftharpoons$ Alpine 容器镜像</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 2: Core 3 Pillars of OCI Image Specification -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Pillar 1: Manifest JSON (4 Cols) -->
+            <div class="md:col-span-4 p-3.5 rounded-2xl border border-blue-200 bg-gradient-to-b from-blue-50/60 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-blue-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-bold font-mono">01</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-blue-950 font-sans">Manifest（元数据清单）</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Image Index / Descriptor</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">入口契约</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        镜像分发的总索引索引。声明镜像的 Schema 版本、目标平台架构，以及 Config 与 Layers 的哈希寻址指针。
+                    </p>
+
+                    <!-- Manifest Code Snippet -->
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9px] space-y-0.5 overflow-x-auto">
+                        <div class="text-blue-400 font-bold">// schemaVersion: 2</div>
+                        <div class="text-slate-300">"config": {</div>
+                        <div class="text-cyan-300 pl-2">"mediaType": "application/vnd.oci.image.config.v1+json",</div>
+                        <div class="text-amber-300 pl-2">"digest": "sha256:7b2a9f..."</div>
+                        <div class="text-slate-300">},</div>
+                        <div class="text-slate-300">"layers": [</div>
+                        <div class="text-emerald-300 pl-2">{"digest": "sha256:a410b...", "size": 2814230},</div>
+                        <div class="text-emerald-300 pl-2">{"digest": "sha256:f839c...", "size": 194012}</div>
+                        <div class="text-slate-300">]</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-blue-100 font-mono text-[9.5px] text-blue-900 bg-blue-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>作用：声明依赖层 SHA256 清单</span>
+                    <i class="fa-solid fa-list-check text-blue-600"></i>
+                </div>
+            </div>
+
+            <!-- Pillar 2: Config JSON (4 Cols) -->
+            <div class="md:col-span-4 p-3.5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/60 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-indigo-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs font-bold font-mono">02</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-indigo-950 font-sans">Config JSON（运行配置）</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Runtime Metadata</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-indigo-700 bg-indigo-100 px-1.5 py-0.5 rounded">运行参数</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        定义镜像实例化为容器时的默认执行环境、命令入口、环境变量与文件系统变更历史记录。
+                    </p>
+
+                    <!-- Config JSON Code Snippet -->
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9px] space-y-0.5 overflow-x-auto">
+                        <div class="text-indigo-400 font-bold">// Container Runtime Config</div>
+                        <div class="text-slate-300">"architecture": "amd64", "os": "linux",</div>
+                        <div class="text-slate-300">"config": {</div>
+                        <div class="text-cyan-300 pl-2">"Env": ["PATH=/usr/local/bin:/usr/bin", "NODE_ENV=production"],</div>
+                        <div class="text-amber-300 pl-2">"Entrypoint": ["node"], "Cmd": ["src/index.js"],</div>
+                        <div class="text-emerald-300 pl-2">"WorkingDir": "/app", "ExposedPorts": {"3000/tcp": {}}</div>
+                        <div class="text-slate-300">}</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-indigo-100 font-mono text-[9.5px] text-indigo-900 bg-indigo-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>作用：交付 ENTRYPOINT / ENV / USER</span>
+                    <i class="fa-solid fa-sliders text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Pillar 3: Layers Tarball (4 Cols) -->
+            <div class="md:col-span-4 p-3.5 rounded-2xl border border-emerald-200 bg-gradient-to-b from-emerald-50/60 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-emerald-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs font-bold font-mono">03</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-emerald-950 font-sans">Layers（只读分层 Tar 包）</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Content Addressable Tarballs</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">增量快照</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        镜像的物理文件实体。每个 Layer 是一个由 `tar+gzip` 打包的文件系统差分包（Changeset），仅保存增删改记录。
+                    </p>
+
+                    <!-- Layers Feature Box -->
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9px] space-y-1">
+                        <div class="text-emerald-400 font-bold flex items-center justify-between">
+                            <span># 分层复用与内容寻址 (CAS)：</span>
+                        </div>
+                        <div class="text-slate-300 leading-tight">
+                            • <strong>唯一指纹</strong>：由内容 SHA256 哈希作为 Layer ID<br/>
+                            • <strong>跨镜像去重</strong>：不同镜像若引用相同基础层（如 Alpine），本地仅存储一份<br/>
+                            • <strong>并发拉取</strong>：客户端并行多线程下载各 Layer
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-emerald-100 font-mono text-[9.5px] text-emerald-900 bg-emerald-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>作用：分层极速传输与全局存储去重</span>
+                    <i class="fa-solid fa-cubes text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Section 3: Multi-Arch & CAS Verification Matrix -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 font-mono text-xs">
+            
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-microchip"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">Multi-Arch OCI Index</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">同一个镜像 Tag 包含多个架构清单<br/>客户端自适应拉取 AMD64 / ARM64</p>
+                </div>
+            </div>
+
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-shield-check"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">不可篡改与内容校验</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">以内容哈希寻址 (Content Addressable)<br/>传输篡改直接导致 Hash mismatch 拒绝</p>
+                </div>
+            </div>
+
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-code-fork"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">OCI 与 Docker 规范兼容</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5"><code>application/vnd.oci.image.manifest.v1+json</code><br/>与 Docker Image Schema v2 双向兼容</p>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-box-open"></i>
+                    </span>
+                    <div>
+                        <span class="text-indigo-400 font-bold block text-xs font-sans">技术公式：$\text{OCI Image} = \text{Manifest (契约清单)} + \text{Config (运行时元数据)} + \sum \text{Layers (分层差分 Tarball)}$</span>
+                        <span class="text-slate-400 text-[9.5px]">既然镜像被拆分成了多个只读 Tar 层，Linux 内核在启动容器时是如何将这些分散的目录“叠积木”般融合成一个统一根目录的？让我们翻到 <strong>Slide 14：Overlay2 联合文件系统与分层拓扑</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">Part 03 启航 · OCI 规范</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">13</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[32.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 12.html -->
+            <a href="12.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Rootfs 构成与 OCI 规范</span>
+            <!-- 下一页：无前导零 14.html -->
+            <a href="14.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="14.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员理解 Rootfs 物理本质与 OCI 镜像三元组规范：</span>
+                    “欢迎来到 **Part 03（Slide 13~19）：镜像分层与现代化构建**！<br/>
+                    在前面两部分中，我们搞懂了容器是一个被 Namespace 隔离、被 Cgroups 限额的普通进程。那么，这个进程运行时所看到的 `/bin`, `/lib`, `/usr` 等根目录文件究竟从何而来？<br/>
+                    1. **Rootfs 的真相**：<br/>
+                    - Rootfs（根文件系统）是一个完整的用户态操作系统环境。例如我们在 Ubuntu 宿主机上拉取一个 `alpine` 镜像，这个镜像里面包含的就是 Alpine 的 libc（musl）、apk 包管理器以及标准目录；<br/>
+                    - **切记**：Rootfs 里面**根本没有 Linux 内核**！容器内的进程发出的所有系统调用，都是直接透传给宿主机内核来执行的。<br/>
+                    2. **OCI 镜像规范（OCI Image Specification）三元结构**：<br/>
+                    - **Manifest**：镜像的‘身份证与发票’。记录了这个镜像适用于什么架构（AMD64/ARM64）、Config 文件的哈希以及由哪些 Layer 组成；<br/>
+                    - **Config JSON**：镜像的‘出厂说明书’。记录了容器启动时默认的 `ENTRYPOINT`、`CMD`、`ENV` 环境变量以及工作目录 `WORKDIR`；<br/>
+                    - **Layers**：真正的‘砖块’。每一层都是一个包含了增删改文件的 `tar.gz` 压缩包，通过 SHA256 哈希进行内容寻址（CAS），这也是 Docker 能够实现多镜像共享基础层、秒级并发下载的核心技术。<br/>
+                    3. **引出下文 Slide 14**：当我们拉取了这 3 个甚至 10 个分散的只读 Layer 后，Linux 内核是如何在运行时把它们‘无缝拼装’成一个看似平坦的单层根目录的呢？让我们翻到 Slide 14，深入拆解 **Overlay2 联合文件系统的工作原理**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '14.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '12.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

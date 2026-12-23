@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 23 - 单机容器网络基础：Linux Bridge、veth pair 与 iptables · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-purple-50 border border-purple-200 text-purple-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-network-wired text-purple-600"></i>
+                <span>Part 04 · 单机容器网络拓扑</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-ethernet text-purple-600"></i>
+                <span>Single-Node Container Networking: Linux Bridge, veth pairs &amp; iptables NAT</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        单机容器网络基础：Linux Bridge、veth pair 与 iptables
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        剖析虚拟网线、二层虚拟交换机与三层 NAT 端口映射的底层内核转发逻辑
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-purple-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-project-diagram text-emerald-400"></i>
+                        <span>二层交换 + 三层 NAT</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 1: Core Network Components (3 Columns) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3.5 my-auto">
+            
+            <!-- Pillar 1: veth pair -->
+            <div class="p-3.5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-indigo-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs font-bold font-mono">01</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-indigo-950 font-sans">veth pair（虚拟网线）</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Virtual Ethernet Devices</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-indigo-700 bg-indigo-100 px-1.5 py-0.5 rounded">打通内外边界</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        成对出现的虚拟网卡设备。一端插在容器的 Net Namespace 内部（通常命名为 <code>eth0</code>），另一端暴露在宿主机上连接至网桥：
+                    </p>
+
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9.5px] space-y-0.5">
+                        <div class="text-indigo-400 font-bold"># 双向管道特性：</div>
+                        <div class="text-slate-300">任何从一端发出的报文，</div>
+                        <div class="text-emerald-300">会立即无损呈现在另一端！</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-indigo-100 font-mono text-[9.5px] text-indigo-900 bg-indigo-50/50 p-2 rounded-xl flex items-center justify-between">
+                    <span>作用：连接容器命名空间与宿主网络</span>
+                    <i class="fa-solid fa-plug text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Pillar 2: Linux Bridge -->
+            <div class="p-3.5 rounded-2xl border border-purple-200 bg-gradient-to-b from-purple-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-purple-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-purple-600 text-white flex items-center justify-center text-xs font-bold font-mono">02</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-purple-950 font-sans">Linux Bridge（二层网桥）</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Software Virtual Switch (docker0)</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-purple-700 bg-purple-100 px-1.5 py-0.5 rounded">二层交换机</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        工作在 OSI 二层的虚拟交换机（如 <code>docker0</code>）。它负责将所有连接到宿主机上的容器 veth 另一端桥接在一起：
+                    </p>
+
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9.5px] space-y-0.5">
+                        <div class="text-purple-400 font-bold"># 二层局域网通信：</div>
+                        <div class="text-slate-300">同主机容器间 ARP 广播与报文转发，</div>
+                        <div class="text-cyan-300">无需经过三层路由直接送达！</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-purple-100 font-mono text-[9.5px] text-purple-900 bg-purple-50/50 p-2 rounded-xl flex items-center justify-between">
+                    <span>作用：同机容器组网与二层交换</span>
+                    <i class="fa-solid fa-network-wired text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Pillar 3: iptables NAT -->
+            <div class="p-3.5 rounded-2xl border border-emerald-200 bg-gradient-to-b from-emerald-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-emerald-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs font-bold font-mono">03</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-emerald-950 font-sans">iptables NAT 转发</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">SNAT &amp; DNAT Port Mapping</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">三层路由/端口映射</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        借助 Linux 内核 Netfilter 框架，实现容器访问外部网络（SNAT）以及外部访问容器发布端口（DNAT）：
+                    </p>
+
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9.5px] space-y-0.5">
+                        <div class="text-emerald-400 font-bold"># 端口映射原理 (-p 3000:3000)：</div>
+                        <div class="text-amber-300">DNAT 将访问宿主机 3000 端口流量，</div>
+                        <div class="text-slate-300">精准重定向至容器内 IP:3000。</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-emerald-100 font-mono text-[9.5px] text-emerald-900 bg-emerald-50/50 p-2 rounded-xl flex items-center justify-between">
+                    <span>作用：内外网互联与端口发布</span>
+                    <i class="fa-solid fa-arrows-split-up-and-left text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Section 2: Traffic Flow Blueprint -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-2">
+            
+            <div class="p-3 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between font-mono">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-slate-100 text-slate-900 font-bold text-xs mb-2">
+                        <span>🌐 容器访问外部网络 (Outbound SNAT)</span>
+                        <span class="text-[9px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">源地址转换</span>
+                    </div>
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 text-[9.5px] space-y-0.5">
+                        <div class="text-cyan-300">1. 容器发包 $\to$ 经 veth 抵达 docker0 网桥</div>
+                        <div class="text-emerald-300">2. 网桥转发至宿主机物理网卡 (<code>eth0</code>)</div>
+                        <div class="text-amber-300">3. 经过 iptables <strong>POSTROUTING</strong> 链触发 SNAT</div>
+                        <div class="text-slate-400">4. 将私有 IP 转换为宿主机公网/局域网 IP 发往互联网</div>
+                    </div>
+                </div>
+                <div class="mt-1.5 pt-1 border-t border-slate-100 text-[9px] text-slate-500 font-sans flex justify-between">
+                    <span>让处于私有子网的容器顺利连接外网下载依赖</span>
+                    <i class="fa-solid fa-check text-indigo-600"></i>
+                </div>
+            </div>
+
+            <div class="p-3 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between font-mono">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-slate-100 text-slate-900 font-bold text-xs mb-2">
+                        <span>📥 外部访问容器服务 (Inbound DNAT)</span>
+                        <span class="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">目标地址转换</span>
+                    </div>
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 text-[9.5px] space-y-0.5">
+                        <div class="text-cyan-300">1. 外部请求到达宿主机端口 (如 <code>127.0.0.1:3000</code>)</div>
+                        <div class="text-amber-300">2. 经 iptables <strong>PREROUTING</strong> 链触发 DNAT</div>
+                        <div class="text-emerald-300">3. 目标 IP 被重写为容器在 docker0 上的内部 IP</div>
+                        <div class="text-slate-400">4. 经网桥与 veth 投递至容器内应用进程</div>
+                    </div>
+                </div>
+                <div class="mt-1.5 pt-1 border-t border-slate-100 text-[9px] text-slate-500 font-sans flex justify-between">
+                    <span>实现 `-p 3000:3000` 端口映射发布的底层内核通路</span>
+                    <i class="fa-solid fa-check text-purple-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-network-wired"></i>
+                    </span>
+                    <div>
+                        <span class="text-purple-400 font-bold block text-xs font-sans">架构闭环：veth pair 连内外，Linux Bridge 做交换，iptables 搞定端口映射与 NAT 转发</span>
+                        <span class="text-slate-400 text-[9.5px]">掌握了单机网络底层原理后，Docker 原生提供了哪些不同的网络驱动？多容器之间又是如何通过内嵌 DNS 实现自动服务发现的？让我们翻到 <strong>Slide 24：Docker 原生网络驱动全景解析</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">单机网络原理</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">23</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[57.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 22.html -->
+            <a href="22.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">单机容器网络基础</span>
+            <!-- 下一页：无前导零 24.html -->
+            <a href="24.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="24.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解单机容器网络的底层核心三剑客（veth pair、Bridge、iptables）：</span>
+                    “在前面我们解决了容器的存储持久化问题。现在我们来看另一个核心难题：**容器之间、容器与宿主机、容器与外网之间是如何进行网络通信的？**<br/>
+                    1. **veth pair（虚拟网线）**：<br/>
+                    - 容器拥有独立的 Net Namespace，意味着它看不见宿主机的网卡。为了让数据包能够进出容器，Linux 内核设计了 `veth pair`（虚拟以太网对）；<br/>
+                    - 它就像一根无形的网线，一头插在容器的 `eth0`，另一头暴露在宿主机上。<br/>
+                    2. **Linux Bridge（二层交换机 `docker0`）**：<br/>
+                    - 如果一台机器上有 10 个容器，难道要拉 10 根网线直连宿主机网卡吗？当然不是。Docker 在宿主机上创建了一个名为 `docker0` 的虚拟网桥（Bridge），工作在 OSI 二层；<br/>
+                    - 所有容器的 veth 宿主机端都插在这个网桥上，从而在单机内部构建起了一个虚拟的二层局域网。<br/>
+                    3. **iptables NAT 转发（三层路由与端口映射）**：<br/>
+                    - 局域网内的容器要访问外部互联网怎么办？借助于 Linux 内核的 Netfilter 框架，通过 **SNAT**（源地址转换）将容器私有 IP 伪装成宿主机 IP 发往外网；<br/>
+                    - 而当我们在启动时执行 `-p 3000:3000` 时，iptables 的 **DNAT**（目标地址转换）会将访问宿主机 3000 端口的流量精准重定向到容器内部 IP。<br/>
+                    4. **引出下文 Slide 24**：理解了这三大基石后，Docker 原生提供了哪些不同的网络驱动模式？让我们翻到 Slide 24 学习 **Docker 原生网络驱动全景解析**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '24.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '22.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

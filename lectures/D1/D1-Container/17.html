@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 17 - 现代构建核心技术：Dockerfile 多阶段构建（Multi-Stage Builds） · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-layer-group text-indigo-600"></i>
+                <span>Part 03 · 镜像分层与现代化构建</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-emerald-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-boxes-packing text-indigo-600"></i>
+                <span>Modern Image Engineering: Multi-Stage Builds &amp; Minimal Runtime Footprint</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        现代构建核心技术：Dockerfile 多阶段构建（Multi-Stage Builds）
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        彻底解耦“编译期 SDK”与“运行期环境”：只把产物送入生产，将镜像从 1.2GB 压缩至 30MB
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-emerald-400 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-compress text-emerald-400"></i>
+                        <span>体积直降 95%+ · 零编译工具残留</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 1: Architecture Comparison (Single Stage vs Multi Stage) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Left: Traditional Single-Stage Build Pain Points (5 Cols) -->
+            <div class="lg:col-span-5 p-3.5 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-rose-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center text-xs font-bold font-mono">01</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-rose-950 font-sans">传统单阶段构建的弊端</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">Single-Stage Bloat &amp; CVE Risks</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded">臃肿且危险</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        编译型语言（Java/Go/Rust）或前端打包需要庞大的 SDK 与工具链，若在单阶段中构建：
+                    </p>
+
+                    <div class="space-y-1.5 text-[9.5px] font-mono">
+                        <div class="p-2 rounded-xl bg-white border border-rose-200 text-slate-700 space-y-1">
+                            <div class="text-rose-600 font-bold flex items-center justify-between">
+                                <span>❌ 巨型体积包袱（Image Bloat）</span>
+                                <span class="text-[8.5px] bg-rose-100 text-rose-800 px-1 rounded">~1.2 GB</span>
+                            </div>
+                            <p class="text-[9px] text-slate-500 font-sans leading-tight">
+                                Maven 缓存、Gradle 守护进程、GCC/Go SDK、Node 源码与 <code>node_modules</code> 全量滞留在最终只读层中。
+                            </p>
+                        </div>
+
+                        <div class="p-2 rounded-xl bg-white border border-rose-200 text-slate-700 space-y-1">
+                            <div class="text-rose-600 font-bold flex items-center justify-between">
+                                <span>❌ 致命安全攻击面（Attack Surface）</span>
+                                <span class="text-[8.5px] bg-rose-100 text-rose-800 px-1 rounded">高危 CVE</span>
+                            </div>
+                            <p class="text-[9px] text-slate-500 font-sans leading-tight">
+                                生产镜像携带了完整包管理器（apt/apk）与编译器，黑客攻入后可原地拉取并编译恶意提权反弹木马！
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-rose-100 font-mono text-[9.5px] text-rose-900 bg-rose-50/50 p-2 rounded-xl flex items-center justify-between">
+                    <span>后果：拉取镜像慢如蜗牛，合规扫描无法通过</span>
+                    <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                </div>
+            </div>
+
+            <!-- Right: Modern Multi-Stage Engineering (7 Cols) -->
+            <div class="lg:col-span-7 p-3.5 rounded-2xl border border-emerald-200 bg-gradient-to-b from-emerald-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-emerald-100 mb-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs font-bold font-mono">02</span>
+                            <div>
+                                <h3 class="text-xs font-bold text-emerald-950 font-sans">多阶段构建（Multi-Stage）工业级标准</h3>
+                                <p class="text-[9.5px] text-slate-500 font-mono">FROM ... AS Stage &amp; COPY --from=Stage</p>
+                            </div>
+                        </div>
+                        <span class="text-[9px] font-mono font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">生产标配</span>
+                    </div>
+
+                    <!-- Multi-Stage Dockerfile Blueprint -->
+                    <div class="p-2 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9px] space-y-0.5 overflow-x-auto">
+                        <div class="text-indigo-400 font-bold"># ===== Stage 1: 构建编译阶段 (Builder Stage) =====</div>
+                        <div><span class="text-purple-400 font-bold">FROM</span> golang:1.21-alpine <span class="text-amber-300 font-bold">AS builder</span></div>
+                        <div><span class="text-purple-400 font-bold">WORKDIR</span> /build</div>
+                        <div><span class="text-purple-400 font-bold">COPY</span> go.mod go.sum ./</div>
+                        <div><span class="text-purple-400 font-bold">RUN</span> go mod download</div>
+                        <div><span class="text-purple-400 font-bold">COPY</span> . .</div>
+                        <div class="text-cyan-300"><span class="text-purple-400 font-bold">RUN</span> CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /app/server .</div>
+                        
+                        <div class="text-emerald-400 font-bold pt-1 border-t border-slate-800"># ===== Stage 2: 极简生产运行阶段 (Runner Stage) =====</div>
+                        <div><span class="text-purple-400 font-bold">FROM</span> alpine:3.18 <span class="text-emerald-300 font-bold">AS runner</span></div>
+                        <div><span class="text-purple-400 font-bold">WORKDIR</span> /app</div>
+                        <div><span class="text-purple-400 font-bold">RUN</span> adduser -D -u 10001 appuser && apk --no-cache add ca-certificates tzdata</div>
+                        <div class="bg-emerald-900/60 text-emerald-300 font-bold px-1 rounded"><span class="text-purple-400 font-bold">COPY</span> <span class="text-amber-300">--from=builder</span> /app/server ./server <span class="text-[8px] text-emerald-400"># 仅拷贝可执行二进制！</span></div>
+                        <div><span class="text-purple-400 font-bold">USER</span> appuser</div>
+                        <div><span class="text-purple-400 font-bold">ENTRYPOINT</span> ["./server"]</div>
+                    </div>
+                </div>
+
+                <div class="mt-2 pt-1.5 border-t border-emerald-100 font-mono text-[9.5px] text-emerald-900 bg-emerald-50/50 p-1.5 rounded flex justify-between items-center">
+                    <span>核心机制：Stage 1 临时镜像层在构建结束后自动丢弃，零磁盘残留</span>
+                    <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Section 2: Real-World Matrix & Multi-Language Optimization Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-2">
+            
+            <!-- Language 1: Java / Spring Boot -->
+            <div class="p-3 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between">
+                <div class="flex items-center gap-2 mb-1.5">
+                    <div class="w-6 h-6 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center font-bold text-xs font-mono">
+                        <i class="fa-brands fa-java"></i>
+                    </div>
+                    <div>
+                        <h4 class="text-xs font-bold text-slate-900 font-sans">Java / Spring Boot 实战</h4>
+                        <span class="text-[9px] font-mono text-slate-500">Maven SDK $\to$ JRE 运行环境</span>
+                    </div>
+                </div>
+                <div class="p-2 rounded bg-slate-950 text-slate-200 font-mono text-[9px] space-y-0.5">
+                    <div class="text-slate-400">Stage 1: <code>maven:3.9-eclipse-temurin-17</code></div>
+                    <div class="text-emerald-400 font-bold">Stage 2: <code>eclipse-temurin:17-jre-alpine</code></div>
+                    <div class="text-cyan-300 pt-0.5 border-t border-slate-800 flex justify-between">
+                        <span>单阶段: ~850 MB</span>
+                        <span class="font-bold text-emerald-400">多阶段: ~170 MB (-80%)</span>
+                    </div>
+                </div>
+                <p class="text-[10px] text-slate-500 font-sans mt-1 leading-tight">
+                    编译产物仅提取最终的 <code>app.jar</code>，把几百 MB 的 Maven 依赖缓存完全留在构建容器中。
+                </p>
+            </div>
+
+            <!-- Language 2: Node.js / React / Vue -->
+            <div class="p-3 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between">
+                <div class="flex items-center gap-2 mb-1.5">
+                    <div class="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs font-mono">
+                        <i class="fa-brands fa-node-js"></i>
+                    </div>
+                    <div>
+                        <h4 class="text-xs font-bold text-slate-900 font-sans">前端 / SSR 静态构建</h4>
+                        <span class="text-[9px] font-mono text-slate-500">Node Build $\to$ Nginx Static</span>
+                    </div>
+                </div>
+                <div class="p-2 rounded bg-slate-950 text-slate-200 font-mono text-[9px] space-y-0.5">
+                    <div class="text-slate-400">Stage 1: <code>node:18-alpine</code> (执行 <code>npm run build</code>)</div>
+                    <div class="text-emerald-400 font-bold">Stage 2: <code>nginx:alpine</code> (极简 Web 服务器)</div>
+                    <div class="text-cyan-300 pt-0.5 border-t border-slate-800 flex justify-between">
+                        <span>单阶段: ~1.1 GB</span>
+                        <span class="font-bold text-emerald-400">多阶段: ~25 MB (-98%)</span>
+                    </div>
+                </div>
+                <p class="text-[10px] text-slate-500 font-sans mt-1 leading-tight">
+                    丢弃庞大的 <code>node_modules</code>，仅提取静态 <code>/dist</code> HTML/JS 挂入 Nginx，极致轻量。
+                </p>
+            </div>
+
+            <!-- Language 3: Golang / Rust -->
+            <div class="p-3 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between">
+                <div class="flex items-center gap-2 mb-1.5">
+                    <div class="w-6 h-6 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-xs font-mono">
+                        <i class="fa-brands fa-golang"></i>
+                    </div>
+                    <div>
+                        <h4 class="text-xs font-bold text-slate-900 font-sans">Go / Rust 原生静态二进制</h4>
+                        <span class="text-[9px] font-mono text-slate-500">Go SDK $\to$ Scratch 空底座</span>
+                    </div>
+                </div>
+                <div class="p-2 rounded bg-slate-950 text-slate-200 font-mono text-[9px] space-y-0.5">
+                    <div class="text-slate-400">Stage 1: <code>golang:1.21-alpine</code> (编译静态 binary)</div>
+                    <div class="text-emerald-400 font-bold">Stage 2: <code>scratch</code> (绝对零字节空白镜像)</div>
+                    <div class="text-cyan-300 pt-0.5 border-t border-slate-800 flex justify-between">
+                        <span>单阶段: ~800 MB</span>
+                        <span class="font-bold text-emerald-400">多阶段: ~15 MB (-98%)</span>
+                    </div>
+                </div>
+                <p class="text-[10px] text-slate-500 font-sans mt-1 leading-tight">
+                    配合 CGO_ENABLED=0 静态链接，最终生产镜像直接基于 <code>scratch</code>，无任何 OS 依赖！
+                </p>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-shield-halved"></i>
+                    </span>
+                    <div>
+                        <span class="text-indigo-400 font-bold block text-xs font-sans">工程准则：开发依赖属于编译阶段，生产环境只需最小运行时与纯净二进制</span>
+                        <span class="text-slate-400 text-[9.5px]">掌握了多阶段构建语法后，现代云原生环境是否能进一步实现构建缓存跨节点共享、免 Dockerfile 自动推断构建？让我们翻到 <strong>Slide 18：云原生构建新标准：BuildKit 与 Paketo Buildpacks</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">多阶段构建 · 极简轻量</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">17</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[42.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 16.html -->
+            <a href="16.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">多阶段构建 (Multi-Stage)</span>
+            <!-- 下一页：无前导零 18.html -->
+            <a href="18.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="18.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员掌握企业级 Dockerfile 多阶段构建的核心逻辑与瘦身秘诀：</span>
+                    “在 Slide 16 中，我们学习了分层缓存排布。但即便单阶段优化到极致，你也会发现一个根本矛盾：**构建代码需要 SDK 和编译器，但运行代码只需要 JRE 或静态二进制**！<br/>
+                    1. **单阶段构建的痛点**：<br/>
+                    - 如果在一个 Dockerfile 里装了 JDK、Maven、Git，构建出来的最终镜像随便都是 1GB 级别；<br/>
+                    - 更严重的是安全风险：黑客如果利用 Web 漏洞攻入容器，可以直接利用容器自带的 `gcc` 或 `apt` 原地下载编译后门程序！<br/>
+                    2. **多阶段构建（Multi-Stage Builds）语法**：<br/>
+                    - **`FROM ... AS builder`**：第一阶段使用功能齐备的重型 SDK 镜像，只负责依赖下载与代码编译，生成编译产物（如 Go 的可执行二进制或前端的 `dist/`）；<br/>
+                    - **`FROM alpine / scratch AS runner`**：开启全新的最终阶段；<br/>
+                    - **`COPY --from=builder <src> <dest>`**：只把 Stage 1 中编译好的二进制成果拷贝过来！<br/>
+                    - **底层机制**：Stage 1 产生的那些几百兆的只读层在构建完成后被 Docker 自动抛弃，最终打包的生产镜像只有 Stage 2 的极简层！<br/>
+                    3. **三大主流语言收益对比**：<br/>
+                    - **Java/Spring Boot**：850MB $\to$ 170MB（抛弃 Maven 与源码，仅保留 JRE 与 JAR）；<br/>
+                    - **前端 React/Vue**：1.1GB $\to$ 25MB（抛弃整个 node_modules，仅保留静态 HTML/JS 配合 Nginx）；<br/>
+                    - **Go/Rust**：800MB $\to$ 15MB（甚至可以基于零字节的 `scratch` 空镜像运行）。<br/>
+                    4. **引出下文 Slide 18**：除了手写多阶段构建，现代云原生生态中还有没有更智能、支持跨节点并行缓存的构建引擎？在 Spring Boot 中我们如何实现零 Dockerfile 自动构建？让我们翻到 Slide 18 学习 **BuildKit 与 Cloud Native Buildpacks (Paketo)**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '18.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '16.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 08 - 动手实验：用纯 Linux 命令手写一个“最小容器” · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-cloud-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-600 text-xs font-mono font-medium">
+                <i class="fa-solid fa-cube text-cloud-600"></i>
+                <span>Part 01 · 动手实践与内核还原</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-cloud-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-emerald-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-blue-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-terminal text-emerald-600"></i>
+                <span>Hands-on Lab: Building a Minimal Container via Linux CLI</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        动手实验：用纯 Linux 命令手工拼装一个“最小容器”
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        脱离 Docker 引擎黑盒：通过 unshare、mount 与 pivot_root 实现纯内核级隔离进程
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-emerald-400 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-microchip text-emerald-400"></i>
+                        <span>零 Docker 依赖 · 纯内核实操</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Hands-on Terminal & Step-by-Step Flow -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Left: 4-Step Interactive Execution Blueprint (7 Cols) -->
+            <div class="md:col-span-7 flex flex-col justify-between space-y-2.5">
+                
+                <!-- Step 1: unshare 隔离执行 -->
+                <div class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/40 soft-shadow">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-emerald-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">1</span>
+                            <span class="text-xs font-bold text-slate-900">使用 unshare 脱离并创建私有命名空间</span>
+                        </div>
+                        <span class="text-[9.5px] font-mono text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded font-semibold">CLONE_NEWPID | MNT | UTS</span>
+                    </div>
+                    <div class="p-2 rounded-lg bg-slate-950 text-slate-200 font-mono text-[10.5px] overflow-x-auto">
+                        <span class="text-slate-500"># 开启 PID、Mount、UTS 命名空间并 fork 出独立子 Shell</span><br/>
+                        <span class="text-emerald-400 font-bold">$</span> sudo unshare <span class="text-cyan-300 font-bold">--pid --mount --uts --fork</span> /bin/bash
+                    </div>
+                </div>
+
+                <!-- Step 2: 挂载私有 proc 观察 PID 1 -->
+                <div class="p-3 rounded-xl border border-blue-200 bg-blue-50/40 soft-shadow">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-blue-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">2</span>
+                            <span class="text-xs font-bold text-slate-900">挂载私有 proc 文件系统以激活进程树隔离</span>
+                        </div>
+                        <span class="text-[9.5px] font-mono text-blue-800 bg-blue-100 px-2 py-0.5 rounded font-semibold">虚拟化 /proc</span>
+                    </div>
+                    <div class="p-2 rounded-lg bg-slate-950 text-slate-200 font-mono text-[10.5px] overflow-x-auto">
+                        <span class="text-slate-500"># 必须重挂载 proc，否则 ps 命令依然读取宿主机 /proc 节点</span><br/>
+                        <span class="text-blue-400 font-bold">container#</span> mount -t proc proc /proc<br/>
+                        <span class="text-blue-400 font-bold">container#</span> ps aux
+                    </div>
+                </div>
+
+                <!-- Step 3: 修改私有主机名与切换根目录 -->
+                <div class="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 soft-shadow">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded bg-indigo-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">3</span>
+                            <span class="text-xs font-bold text-slate-900">配置独立 Hostname 与 Rootfs 私有根目录</span>
+                        </div>
+                        <span class="text-[9.5px] font-mono text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded font-semibold">UTS + pivot_root</span>
+                    </div>
+                    <div class="p-2 rounded-lg bg-slate-950 text-slate-200 font-mono text-[10.5px] overflow-x-auto">
+                        <span class="text-indigo-400 font-bold">container#</span> hostname minimal-sandbox<br/>
+                        <span class="text-slate-500"># 结合 pivot_root 切换至预备好的 rootfs (如 Alpine 文件系统)</span><br/>
+                        <span class="text-indigo-400 font-bold">container#</span> pivot_root /rootfs /rootfs/old_root
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Right: Real-time Terminal Output & Kernel Reflection (5 Cols) -->
+            <div class="md:col-span-5 flex flex-col justify-between p-3.5 rounded-2xl bg-slate-900 border border-slate-800 text-slate-300 font-mono text-xs soft-shadow">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-slate-800 mb-2 text-emerald-400 font-bold">
+                        <span class="flex items-center gap-2">
+                            <i class="fa-solid fa-terminal"></i>
+                            <span>容器内视角真实输出</span>
+                        </span>
+                        <span class="text-[9.5px] bg-slate-800 text-cyan-300 px-2 py-0.5 rounded border border-slate-700">Live Shell</span>
+                    </div>
+
+                    <div class="space-y-1 text-[10.5px] text-slate-300 leading-tight">
+                        <p class="text-slate-500">$ sudo unshare -p -m -u -f /bin/bash</p>
+                        <p class="text-slate-500">$ mount -t proc proc /proc</p>
+                        <p class="text-slate-500">$ ps -ef</p>
+                        <div class="bg-slate-950 p-2 rounded border border-slate-800 text-[10px] space-y-0.5 my-1">
+                            <p class="text-slate-400">UID &nbsp; &nbsp; &nbsp; <span class="text-amber-400 font-bold">PID</span> &nbsp;PPID &nbsp;C STIME TTY &nbsp; &nbsp; &nbsp; &nbsp; TIME CMD</p>
+                            <p class="text-emerald-300 font-semibold">root &nbsp; &nbsp; &nbsp; &nbsp;<span class="text-amber-400 font-bold">1</span> &nbsp; &nbsp; 0 &nbsp;0 10:00 pts/1 &nbsp; &nbsp;00:00:00 /bin/bash</p>
+                            <p class="text-cyan-300">root &nbsp; &nbsp; &nbsp; <span class="text-amber-400 font-bold">12</span> &nbsp; &nbsp; 1 &nbsp;0 10:01 pts/1 &nbsp; &nbsp;00:00:00 ps -ef</p>
+                        </div>
+                        <p class="text-emerald-400 text-[10px] pt-1 font-sans">
+                            ✅ <strong>现象验证</strong>：当前 bash 进程成功变更为 <strong>PID 1</strong>，整个世界仅存在 2 个进程！
+                        </p>
+                        <p class="text-slate-400 text-[9.5px] pt-1 border-t border-slate-800 leading-relaxed font-sans">
+                            而在宿主机打开另一个终端执行 <code>ps -ef | grep bash</code>，该进程实际映射为宿主机的真实 PID（如 <code>PID 43981</code>）。
+                        </p>
+                    </div>
+                </div>
+
+                <div class="mt-2 pt-2 border-t border-slate-800 text-[9.5px] text-slate-400 flex items-center justify-between">
+                    <span class="text-amber-300 font-bold">结论：Docker 本质即工业级系统调用编排器</span>
+                    <i class="fa-brands fa-docker text-docker-500 text-sm"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-cloud-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                    </span>
+                    <div>
+                        <span class="text-cyan-400 font-bold block text-xs font-sans">Part 01 小结：容器不是神秘魔法，而是 Linux 系统调用的精妙组合</span>
+                        <span class="text-slate-400 text-[9.5px]">通过 <code>unshare</code> + <code>mount</code>，我们以纯手工方式剥离了进程视图。但在生产环境中，若该进程无限申请内存将击穿宿主机——这就引出了 <strong>Part 02：Cgroups 资源限额与安全防御</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">Part 01 完美收官 · 迈向 Part 02</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">08</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-cloud-600 h-full w-[20%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 7.html -->
+            <a href="7.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cloud-50 hover:text-cloud-600 hover:border-cloud-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">纯 CLI 手写最小容器</span>
+            <!-- 下一页：无前导零 9.html -->
+            <a href="9.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-cloud-50 hover:text-cloud-600 hover:border-cloud-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="9.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-cloud-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-cloud-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-cloud-50 border border-cloud-200">
+                    <span class="font-bold text-cloud-900 block mb-1">🎯 带领学员通过纯 CLI 命令彻底击破容器的神秘感：</span>
+                    “在前面几页中，我们把 Namespace 的理论和系统调用全部拆解完毕。现在，让我们在没有任何 Docker Daemon 的纯净 Linux 环境下，亲自动手做一个实验：<br/>
+                    1. **执行 `unshare` 诞生隔离进程**：<br/>
+                    - 我们执行 `sudo unshare --pid --mount --uts --fork /bin/bash`；<br/>
+                    - 这行命令会调用 Linux 内核的 `unshare()` 与 `clone()` 系统调用，脱离父进程的 PID/Mount/UTS 空间，并 `fork` 出一个拥有独立进程树的 bash 子 Shell。<br/>
+                    2. **重挂载 `/proc` 是关键**：<br/>
+                    - 很多同学第一次做实验会发现：进入 Shell 后运行 `ps aux` 居然还能看到宿主机的所有进程！为什么？因为 `ps` 工具是去读取 `/proc` 目录下的虚拟文件，而此时当前 Shell 仍然继承了宿主机的 `/proc` 挂载点！<br/>
+                    - 我们必须在当前 Mount Namespace 下执行 `mount -t proc proc /proc`，把私有进程树重新挂载到 `/proc`，此时再执行 `ps -ef`，你就会惊喜地发现：当前 bash 变成了独一无二的 **PID 1**！<br/>
+                    3. **收尾与承接 Part 02**：<br/>
+                    - 到这里，我们已经证明了容器并没有任何神话，它就是 Linux 系统调用的组合拳。<br/>
+                    - 但是大家想一想：现在这个 PID 1 的 bash 如果在里面写一个死循环 `while(1) malloc(1024)`，它依然能把宿主机 64G 内存全部吃光并引发宕机！因为 Namespace 只管‘隔离可见性’，不管‘配额上限’。<br/>
+                    - 这就顺理成章地引出了我们 **Part 02（Slide 09~12）的核心主角：Control Groups (Cgroups)**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '9.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '7.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

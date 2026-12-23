@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 28 - OCI 核心实现：runc 底层运行时剖析 · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-purple-50 border border-purple-200 text-purple-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-cube text-purple-600"></i>
+                <span>Part 05 · runc 底层运行时剖析</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cogs text-purple-600"></i>
+                <span>OCI Reference Implementation: runc Low-Level Runtime Anatomy</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        OCI 核心实现：runc 底层运行时剖析
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        剖析 OCI 规范的标准参考实现 <code>runc</code> 如何读取 Bundle 并在内核中瞬间拉起隔离容器
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-purple-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-bolt text-emerald-400"></i>
+                        <span>runc · 黄金标准参考实现</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 1: What is a Bundle & runc Workflow (2 Columns) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Left: OCI Bundle Structure (6 Cols) -->
+            <div class="lg:col-span-6 p-3.5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-indigo-100 text-indigo-950 font-bold text-xs mb-2">
+                        <span>📦 什么是 OCI Bundle（容器包）？</span>
+                        <span class="text-[9px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">标准输入契约</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        <code>runc</code> 本身并不关心镜像如何从远程仓库下载，它只接收一个解压后的标准目录结构（称为 <strong>Bundle</strong>）：
+                    </p>
+
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9.5px] space-y-1">
+                        <div class="text-indigo-300"># OCI Bundle 目录标准结构：</div>
+                        <div class="text-cyan-300">my-container/</div>
+                        <div class="pl-3 text-emerald-300">├── config.json &nbsp;<span class="text-slate-500"># OCI 运行时规范配置文件 (定义 Namespaces/Cgroups)</span></div>
+                        <div class="pl-3 text-amber-300">└── rootfs/ &nbsp; &nbsp; &nbsp;<span class="text-slate-500"># 容器解压后的标准根文件系统 (Rootfs)</span></div>
+                    </div>
+                </div>
+
+                <div class="mt-2 pt-1.5 border-t border-indigo-100 text-[9.5px] text-indigo-900 flex items-center justify-between">
+                    <span>只要符合该结构，任何工具生成的 Bundle 都能被 runc 运行</span>
+                    <i class="fa-solid fa-box-open text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Right: runc Lifecycle Commands (6 Cols) -->
+            <div class="lg:col-span-6 p-3.5 rounded-2xl border border-purple-200 bg-gradient-to-b from-purple-50/70 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-purple-100 text-purple-950 font-bold text-xs mb-2">
+                        <span>⚙️ runc 生命周期指令与内核拉起</span>
+                        <span class="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">底层执行器</span>
+                    </div>
+
+                    <p class="text-[10.5px] text-slate-600 leading-relaxed mb-2">
+                        <code>runc</code> 是一个纯粹的命令行工具，通过系统调用直接与 Linux 内核交互完成容器生命周期操作：
+                    </p>
+
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[9.5px] space-y-1">
+                        <div class="text-purple-300"># 核心操作命令：</div>
+                        <div class="text-cyan-300">1. <code>runc spec</code>：生成默认的 <code>config.json</code> 模板</div>
+                        <div class="text-emerald-300">2. <code>runc create &lt;id&gt;</code>：根据配置创建 Namespace/Cgroups 并加载容器</div>
+                        <div class="text-amber-300">3. <code>runc start &lt;id&gt;</code>：执行配置中的入口点命令启动进程</div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-1.5 border-t border-purple-100 text-[9.5px] text-purple-900 flex items-center justify-between">
+                    <span>特点：用完即退（Fire-and-Forget），本身不常驻内存</span>
+                    <i class="fa-solid fa-bolt text-purple-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Section 2: Why Containerd Replaced Docker Daemon Interaction -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-2">
+            
+            <div class="p-3.5 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between font-mono">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-slate-100 text-slate-900 font-bold text-xs mb-2">
+                        <span>🛡️ 从 runc 到 containerd 的架构演进</span>
+                        <span class="text-[9px] bg-cyan-100 text-cyan-800 px-1.5 py-0.5 rounded">守护进程安全</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 text-[10px] space-y-1">
+                        <div class="text-slate-500"># runc 的局限：</div>
+                        <div class="text-rose-300">• runc 启动容器后即退出，无法管理容器生命周期和监控状态</div>
+                        <div class="text-emerald-300 pt-1"># containerd 的诞生：</div>
+                        <div class="text-cyan-300">• 作为常驻守护进程管理多个 runc 实例，支持热升级不中断容器业务</div>
+                    </div>
+                </div>
+                <div class="mt-2 pt-1.5 border-t border-slate-100 text-[9.5px] text-slate-600 font-sans flex justify-between">
+                    <span>现代 Kubernetes 节点底层标准：Kubelet $\to$ CRI $\to$ containerd $\to$ runc</span>
+                    <i class="fa-solid fa-shield-halved text-cyan-600"></i>
+                </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl border border-slate-200 bg-white soft-shadow flex flex-col justify-between font-mono">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-slate-100 text-slate-900 font-bold text-xs mb-2">
+                        <span>🚀 迈向云原生安全沙箱：Kata Containers 与 Wasm</span>
+                        <span class="text-[9px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">硬件级隔离</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 text-[10px] space-y-1">
+                        <div class="text-slate-500"># 传统 runc 共享宿主机内核的隐患：</div>
+                        <div class="text-amber-300">• 多租户场景下内核漏洞可能导致容器逃逸</div>
+                        <div class="text-emerald-300 pt-1"># 解决方案：</div>
+                        <div class="text-indigo-300">• Kata 用轻量虚拟机替代 runc，实现真正的硬件级内核隔离</div>
+                    </div>
+                </div>
+                <div class="mt-2 pt-1.5 border-t border-slate-100 text-[9.5px] text-indigo-900 font-sans flex justify-between">
+                    <span>让我们翻到下一页深入探讨云原生沙箱与 Wasm 微运行时！</span>
+                    <i class="fa-solid fa-arrow-right text-indigo-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-cogs"></i>
+                    </span>
+                    <div>
+                        <span class="text-purple-400 font-bold block text-xs font-sans">架构闭环：OCI 标准的落地全靠 runc 读取 Bundle 在内核中瞬间拉起隔离容器</span>
+                        <span class="text-slate-400 text-[9.5px]">掌握了底层 runc 运行时后，面对公有云多租户的安全隔离挑战，业界衍生出了哪些软硬件沙箱创新？让我们翻到下一页！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">runc 底层剖析</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">28</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[70%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 27.html -->
+            <a href="27.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">runc 底层运行时剖析</span>
+            <!-- 下一页：无前导零 29.html -->
+            <a href="29.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="29.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员理解 OCI 规范的标准参考实现 runc 的运作原理与生命周期：</span>
+                    “在上一页中，我们学习了 OCI 规范的确立。那么，作为 OCI 运行时规范的标准参考实现，`runc` 在底层究竟是如何工作的呢？<br/>
+                    1. **OCI Bundle（容器包）**：<br/>
+                    - `runc` 不关心镜像仓库如何下载，它只接收一个标准的目录结构——**Bundle**；<br/>
+                    - 这个目录里必须包含两个东西：`config.json`（定义 Namespaces、Cgroups、环境变量的 OCI 运行时规范文件）和 `rootfs/`（解压后的标准根文件系统）；<br/>
+                    2. **runc 生命周期指令**：<br/>
+                    - `runc create` 根据配置在内核中创建隔离空间并加载环境；<br/>
+                    - `runc start` 执行入口命令启动进程；<br/>
+                    - `runc` 是一个用完即退（Fire-and-Forget）的工具，它本身不常驻内存，因此非常轻量安全。<br/>
+                    3. **架构演进**：正因为 runc 无法常驻，现代 Kubernetes 节点才引入了 `containerd` 作为常驻守护进程来管理多个 runc 实例。<br/>
+                    4. **引出下文**：接下来让我们进入下一页，探讨云原生时代的安全沙箱演进！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '29.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '27.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

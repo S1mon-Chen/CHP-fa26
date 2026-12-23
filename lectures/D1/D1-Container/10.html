@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 10 - Cgroups 架构演进：从 Cgroups v1 到 Cgroups v2 · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-amber-500 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-code-fork text-amber-600"></i>
+                <span>Part 02 · 架构演进与统一层级</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-amber-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-amber-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-sitemap text-amber-600"></i>
+                <span>Architecture Evolution: Multi-Hierarchy vs. Single Unified Hierarchy</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        Cgroups 架构演进：从 v1 多层级到 v2 统一层级
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        彻底解决多控制器割裂、Buffered I/O 限流失灵与死锁缺陷，全面拥抱云原生 Linux 标准
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-amber-400 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-cube text-amber-400"></i>
+                        <span>K8s 生产默认底座</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Core Architecture Comparison: v1 Multi-Hierarchy vs v2 Single Unified Hierarchy -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Left: Cgroups v1 Multi-Hierarchy (6 Cols) -->
+            <div class="md:col-span-6 p-4 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-50/50 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-rose-100 mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-rose-600 text-white flex items-center justify-center text-xs shadow-sm font-mono font-bold">
+                                v1
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-rose-950 font-sans">Cgroups v1：多层级割裂树 (Multi-Hierarchy)</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">Linux 2.6.24 ~ 早期容器时代</p>
+                            </div>
+                        </div>
+                        <span class="text-[9.5px] font-mono font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">已废弃 (Legacy)</span>
+                    </div>
+
+                    <!-- Visual Tree of v1 -->
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[10px] space-y-1 mb-2">
+                        <div class="text-slate-400"># 各控制器独立挂载在不同的伪文件系统路径：</div>
+                        <div class="text-rose-400">/sys/fs/cgroup/cpu,cpuacct/docker/&lt;container-id&gt;/</div>
+                        <div class="text-amber-400">/sys/fs/cgroup/memory/docker/&lt;container-id&gt;/</div>
+                        <div class="text-blue-400">/sys/fs/cgroup/blkio/docker/&lt;container-id&gt;/</div>
+                    </div>
+
+                    <div class="space-y-1.5 text-[11px] text-slate-700 font-sans leading-relaxed">
+                        <div class="p-2 rounded-lg bg-rose-50/80 border border-rose-100 flex items-start gap-2">
+                            <i class="fa-solid fa-circle-xmark text-rose-600 text-xs mt-0.5 shrink-0"></i>
+                            <div>
+                                <strong class="text-rose-950">缺陷 1：Buffered I/O 限流完全失效</strong>
+                                <p class="text-[10.5px] text-slate-600 leading-tight">
+                                    应用写 PageCache 由内存子系统管理，内核回写（writeback）由内核线程执行，<code>blkio</code> 无法识别该 IO 归属哪个 cgroup，导致磁盘 I/O 限制形同虚设！
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="p-2 rounded-lg bg-rose-50/80 border border-rose-100 flex items-start gap-2">
+                            <i class="fa-solid fa-circle-xmark text-rose-600 text-xs mt-0.5 shrink-0"></i>
+                            <div>
+                                <strong class="text-rose-950">缺陷 2：多树拓扑混乱与死锁风险</strong>
+                                <p class="text-[10.5px] text-slate-600 leading-tight">
+                                    一个进程在 CPU 树属于组 A，在 Memory 树属于组 B。跨控制器协同困难，进程迁移时极易触发内核死锁。
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-rose-100 font-mono text-[10px] text-rose-900 flex items-center justify-between bg-rose-50/60 p-2 rounded-lg">
+                    <span>痛点：各自为政，协同极度困难</span>
+                    <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+                </div>
+            </div>
+
+            <!-- Right: Cgroups v2 Single Unified Hierarchy (6 Cols) -->
+            <div class="md:col-span-6 p-4 rounded-2xl border-2 border-emerald-500 bg-gradient-to-b from-emerald-50/50 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-emerald-100 mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xs shadow-sm font-mono font-bold">
+                                v2
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-emerald-950 font-sans">Cgroups v2：单一统一层级 (Unified Hierarchy)</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">Linux 4.5+ 引入 / K8s 1.25+ 默认标准</p>
+                            </div>
+                        </div>
+                        <span class="text-[9.5px] font-mono font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-200">现代标准 (Modern)</span>
+                    </div>
+
+                    <!-- Visual Tree of v2 -->
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[10px] space-y-1 mb-2">
+                        <div class="text-slate-400"># 全系统单一根节点统一挂载，所有控制器协同作用：</div>
+                        <div class="text-emerald-400 font-bold">/sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/&lt;pod-id&gt;/</div>
+                        <div class="text-cyan-300 text-[9.5px]">├── cgroup.controllers &nbsp; &nbsp; <span class="text-slate-500"># [cpu memory io pids rdma]</span></div>
+                        <div class="text-cyan-300 text-[9.5px]">├── cgroup.subtree_control <span class="text-slate-500"># 声明使能下发的子控制器</span></div>
+                        <div class="text-cyan-300 text-[9.5px]">└── &lt;container-id&gt;/ &nbsp; &nbsp; &nbsp; &nbsp;<span class="text-slate-500"># 叶子节点，受统一限制</span></div>
+                    </div>
+
+                    <div class="space-y-1.5 text-[11px] text-slate-700 font-sans leading-relaxed">
+                        <div class="p-2 rounded-lg bg-emerald-50/80 border border-emerald-100 flex items-start gap-2">
+                            <i class="fa-solid fa-circle-check text-emerald-600 text-xs mt-0.5 shrink-0"></i>
+                            <div>
+                                <strong class="text-emerald-950">突破 1：完美的跨子系统感知与 I/O 溯源</strong>
+                                <p class="text-[10.5px] text-slate-600 leading-tight">
+                                    PageCache 内存与回写 I/O 绑定到同一 cgroup，真正实现对<strong>带缓存磁盘写入的精准限速与背压</strong>。
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="p-2 rounded-lg bg-emerald-50/80 border border-emerald-100 flex items-start gap-2">
+                            <i class="fa-solid fa-circle-check text-emerald-600 text-xs mt-0.5 shrink-0"></i>
+                            <div>
+                                <strong class="text-emerald-950">突破 2：No Internal Process 铁律规范</strong>
+                                <p class="text-[10.5px] text-slate-600 leading-tight">
+                                    非叶子节点不能直接包含进程，只能包含子 Cgroup。彻底杜绝父子节点争抢与状态不一致。
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-emerald-100 font-mono text-[10px] text-emerald-900 flex items-center justify-between bg-emerald-50/60 p-2 rounded-lg font-bold">
+                    <span>优势：统一树状层级，全控制器完美协同</span>
+                    <i class="fa-solid fa-shield-halved text-emerald-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Core Comparative Dimension Grid (3 Metrics) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 font-mono text-xs">
+            
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-folder-tree"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">挂载路径与层级结构</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">v1：按控制器分散挂载<br/>v2：<code>/sys/fs/cgroup</code> 单一根树</p>
+                </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-hard-drive"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">Buffered I/O 限速支持</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">v1：仅支持 Direct I/O<br/>v2：内存与块设备完美联动</p>
+                </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-gauge-high"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">PSI (压力停顿指标)</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">v1：无精准阻塞指标<br/>v2：原生支持 CPU/Mem/IO PSI</p>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-layer-group"></i>
+                    </span>
+                    <div>
+                        <span class="text-amber-400 font-bold block text-xs font-sans">架构决断：Cgroups v2 将 Linux 资源配额从“各自为政”带入“全景统一”时代</span>
+                        <span class="text-slate-400 text-[9.5px]">理解了 v2 的统一层级之后，Linux 具体是如何通过内核调度器限制 CPU 时间片并判定内存 OOM 的呢？让我们翻到 <strong>Slide 11：CPU CFS 配额与内存 OOM 触发链路</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">v2 统一层级 · 现代 K8s 标配</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">10</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-amber-500 h-full w-[25%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 9.html -->
+            <a href="9.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Cgroups v1 到 v2 演进</span>
+            <!-- 下一页：无前导零 11.html -->
+            <a href="11.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="11.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-amber-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-amber-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-amber-50 border border-amber-200">
+                    <span class="font-bold text-amber-900 block mb-1">🎯 引导学员理解 Cgroups 架构从 v1 到 v2 的根本原因与突破：</span>
+                    “在上一页中，我们了解了 Cgroups 的四大职能。但很多同学在查阅资料或面试时会遇到一个核心问题：**为什么 Linux 内核与 Kubernetes 要废弃 Cgroups v1，全面转向 Cgroups v2？**<br/>
+                    1. **v1 的致命阿喀琉斯之踵（Buffered I/O 限流失效）**：<br/>
+                    - 在 v1 中，CPU、Memory、blkio 是挂载在各自独立的树状目录下的；<br/>
+                    - 举个例子：当容器写磁盘时，通常会先写入 Linux PageCache（这由 Memory 树统计）。之后内核的后台线程 `flusher` 会将脏页异步刷盘（这时调用 blkio）。但由于两个子系统完全割裂，blkio 根本不知道这个 I/O 属于哪一个业务容器！导致你在 v1 中限制了容器 I/O，容器依然可以通过写缓存把磁盘打死！<br/>
+                    2. **v2 的统一层级（Single Unified Hierarchy）**：<br/>
+                    - v2 在 `/sys/fs/cgroup` 下只保留一颗唯一样式的统一层级树；<br/>
+                    - 一个进程组在树中的位置决定了它所有的 CPU、Memory、I/O 限制，从而完美实现了内存回写与磁盘 I/O 的归因限速；<br/>
+                    - 同时引入了 **PSI（Pressure Stall Information，压力停顿指标）**，能够精确度量进程在等待 CPU/内存/IO 资源上的停顿时间。<br/>
+                    3. **引出下文 Slide 11**：搞清楚了整体层级架构，那么在内核调度层面，CPU CFS 周期配额是如何计算的？内存达到限制时又是如何触发 OOM Killer 的？让我们翻到 Slide 11 一起探究！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '11.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '9.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

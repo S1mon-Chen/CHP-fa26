@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 14 - 联合文件系统与 Overlay2 工作原理 · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-indigo-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-layer-group text-indigo-600"></i>
+                <span>Part 03 · 镜像分层与联合文件系统</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-indigo-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-indigo-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-sky-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-cubes-stacked text-indigo-600"></i>
+                <span>Union Filesystem: Overlay2 Storage Driver &amp; Layer Topology</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        联合文件系统（UnionFS）与 Overlay2 工作原理
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        告别全量磁盘拷贝：基于 Linux 内核 OverlayFS 的 LowerDir、UpperDir、WorkDir 与 MergedDir 四元挂载拓扑
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-indigo-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-code-merge text-indigo-400"></i>
+                        <span>四元目录联合挂载</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Core Architecture: 4-Tier Topology & Mount Mechanism -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-12 gap-3.5 my-auto">
+            
+            <!-- Left: 4-Tier Overlay2 Visual Topology (7 Cols) -->
+            <div class="md:col-span-7 p-4 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/60 to-white soft-shadow flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between pb-2 border-b border-indigo-100 mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xs shadow-sm font-mono font-bold">
+                                4D
+                            </span>
+                            <div>
+                                <h3 class="text-xs md:text-sm font-bold text-indigo-950 font-sans">Overlay2 核心四元分层拓扑</h3>
+                                <p class="text-[10px] text-slate-500 font-mono">从物理存储目录到统一虚拟挂载点</p>
+                            </div>
+                        </div>
+                        <span class="text-[9.5px] font-mono font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">分层堆叠视图</span>
+                    </div>
+
+                    <!-- Visual Stack of 4 Dirs -->
+                    <div class="space-y-1.5 font-mono text-xs">
+                        
+                        <!-- Merged View (Top) -->
+                        <div class="p-2.5 rounded-xl bg-emerald-500 text-white shadow-sm flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <i class="fa-solid fa-eye text-sm"></i>
+                                <div>
+                                    <div class="font-bold text-xs">MergedDir（联合挂载视图）</div>
+                                    <div class="text-[9.5px] text-emerald-100">容器进程唯一可见的统一单层根文件系统（Rootfs）</div>
+                                </div>
+                            </div>
+                            <span class="text-[9px] bg-emerald-700/60 px-2 py-0.5 rounded font-bold">用户态根目录</span>
+                        </div>
+
+                        <!-- Arrow Down -->
+                        <div class="text-center text-slate-400 text-[10px] py-0.5">
+                            <i class="fa-solid fa-arrow-down-up text-indigo-500 mr-1"></i>
+                            <span class="font-sans text-[10px]">内核联合挂载透视层（OverlayFS Driver）</span>
+                        </div>
+
+                        <!-- UpperDir (Read-Write Scratch) -->
+                        <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <span class="w-5 h-5 rounded bg-amber-600 text-white text-[10px] flex items-center justify-center font-bold">RW</span>
+                                <div>
+                                    <div class="font-bold text-xs">UpperDir（容器读写层）</div>
+                                    <div class="text-[9.5px] text-amber-800">私有临时增删改（Scratch Space），随容器销毁而回收</div>
+                                </div>
+                            </div>
+                            <span class="text-[9px] font-bold bg-amber-200/80 text-amber-900 px-1.5 py-0.5 rounded">读写暂存</span>
+                        </div>
+
+                        <!-- WorkDir (Internal Staging) -->
+                        <div class="p-2 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-between text-[10.5px]">
+                            <div class="flex items-center gap-2">
+                                <i class="fa-solid fa-gears text-slate-500 text-xs"></i>
+                                <span><strong>WorkDir（内核中间暂存目录）</strong>：用于 Copy-up 原子性准备，对用户不可见</span>
+                            </div>
+                            <span class="text-[9px] font-mono text-slate-500">Atomic Staging</span>
+                        </div>
+
+                        <!-- LowerDir Stack (Read-Only) -->
+                        <div class="p-2.5 rounded-xl bg-indigo-900 text-indigo-100 space-y-1">
+                            <div class="flex items-center justify-between pb-1 border-b border-indigo-800 text-[10.5px]">
+                                <div class="flex items-center gap-2 font-bold text-indigo-300">
+                                    <i class="fa-solid fa-lock text-xs"></i>
+                                    <span>LowerDir Stack（只读镜像层栈 · 可多达 128 层）</span>
+                                </div>
+                                <span class="text-[9px] bg-indigo-800 text-emerald-400 px-1.5 py-0.5 rounded font-bold">只读共享</span>
+                            </div>
+                            <div class="grid grid-cols-3 gap-1.5 text-[9.5px] text-center pt-0.5">
+                                <div class="bg-indigo-950/80 p-1.5 rounded border border-indigo-800">
+                                    <span class="text-indigo-400 block font-bold">Layer 3 (App)</span>
+                                    <span class="text-[8.5px] text-slate-400">/app/src</span>
+                                </div>
+                                <div class="bg-indigo-950/80 p-1.5 rounded border border-indigo-800">
+                                    <span class="text-indigo-400 block font-bold">Layer 2 (Runtime)</span>
+                                    <span class="text-[8.5px] text-slate-400">Node.js 18</span>
+                                </div>
+                                <div class="bg-indigo-950/80 p-1.5 rounded border border-indigo-800">
+                                    <span class="text-indigo-400 block font-bold">Layer 1 (Base OS)</span>
+                                    <span class="text-[8.5px] text-slate-400">Alpine Rootfs</span>
+                                </div>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+                <div class="mt-2.5 pt-2 border-t border-indigo-100 font-mono text-[10px] text-indigo-900 flex items-center justify-between bg-indigo-50/60 p-1.5 rounded-lg">
+                    <span>核心价值：只读层全局跨容器共享，读写层独立隔离</span>
+                    <i class="fa-solid fa-network-wired text-indigo-600"></i>
+                </div>
+            </div>
+
+            <!-- Right: Linux Kernel Mount Demo & Inspection (5 Cols) -->
+            <div class="md:col-span-5 flex flex-col justify-between space-y-2.5">
+                
+                <!-- Linux mount CLI simulation -->
+                <div class="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-slate-200 font-mono text-xs soft-shadow flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between pb-1.5 border-b border-slate-800 text-emerald-400 font-bold mb-2">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-terminal"></i>
+                                <span>原生 Linux `mount -t overlay` 语法</span>
+                            </span>
+                            <span class="text-[9.5px] bg-slate-800 text-cyan-300 px-1.5 py-0.5 rounded">Kernel Syscall</span>
+                        </div>
+                        <div class="space-y-1 text-[10px] text-slate-300 leading-relaxed">
+                            <p class="text-slate-500"># 原生 Linux 内核挂载 OverlayFS 命令：</p>
+                            <div class="p-2 rounded bg-slate-900 border border-slate-800 text-cyan-300 space-y-0.5 overflow-x-auto">
+                                <span class="text-amber-400">$ sudo mount -t overlay overlay \</span><br/>
+                                <span class="pl-3 text-emerald-300">-o lowerdir=layer3:layer2:layer1,\</span><br/>
+                                <span class="pl-3 text-amber-300">upperdir=/container/upper,\</span><br/>
+                                <span class="pl-3 text-slate-400">workdir=/container/work \</span><br/>
+                                <span class="pl-3 text-cyan-300 font-bold">/container/merged</span>
+                            </div>
+                            <p class="text-[9.5px] text-slate-400 pt-1 font-sans">
+                                💡 <strong>参数规则</strong>：<code>lowerdir</code> 越靠左层级越高，同名文件高层覆盖低层；<code>merged</code> 为联合挂载输出路径。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Host Storage Inspection: /var/lib/docker/overlay2 -->
+                <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700 font-mono text-xs soft-shadow flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between pb-1.5 border-b border-slate-200 mb-1.5 text-indigo-950 font-bold">
+                            <span class="flex items-center gap-1.5">
+                                <i class="fa-solid fa-folder-tree text-indigo-600"></i>
+                                <span>宿主物理落地路径（Docker GraphDriver）</span>
+                            </span>
+                            <span class="text-[9px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded font-bold">/var/lib/docker</span>
+                        </div>
+                        <div class="space-y-1 text-[10px] text-slate-600">
+                            <div class="p-1.5 bg-slate-900 text-slate-200 rounded text-[9.5px] space-y-0.5">
+                                <div class="text-slate-400">/var/lib/docker/overlay2/&lt;layer-id&gt;/</div>
+                                <div class="text-emerald-300">├── diff/ &nbsp; &nbsp; <span class="text-slate-500"># 存储本层真实的变更文件</span></div>
+                                <div class="text-cyan-300">├── link &nbsp; &nbsp; &nbsp;<span class="text-slate-500"># 本层简写标识符（防路径过长）</span></div>
+                                <div class="text-amber-300">├── lower &nbsp; &nbsp; <span class="text-slate-500"># 记录底层依赖 link 列表</span></div>
+                                <div class="text-purple-300">└── work/ &nbsp; &nbsp; <span class="text-slate-500"># 原子操作工作区</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+
+        <!-- 3 Key Features of Overlay2 Grid -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 font-mono text-xs">
+            
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-bolt"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">毫秒级极速拉起</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">创建容器只需新建空的 UpperDir/WorkDir<br/>并执行 mount，无需拷贝 GB 级文件</p>
+                </div>
+            </div>
+
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-memory"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">PageCache 内存全局共享</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">同节点运行 100 个同镜像容器<br/>只读层文件的内存 PageCache 仅存一份</p>
+                </div>
+            </div>
+
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center font-bold text-xs shrink-0 font-mono">
+                    <i class="fa-solid fa-layer-group"></i>
+                </div>
+                <div>
+                    <h4 class="text-xs font-bold text-slate-900 font-sans">突破 128 层限制</h4>
+                    <p class="text-[10px] text-slate-500 font-mono leading-tight mt-0.5">Overlay2 支持短 link 软链索引<br/>彻底解决早期 Overlay/AUFS 深度过大问题</p>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-code-branch"></i>
+                    </span>
+                    <div>
+                        <span class="text-indigo-400 font-bold block text-xs font-sans">挂载公式：$\text{MergedDir (联合视图)} = \text{UpperDir (读写层)} \cup \sum_{i=1}^{N} \text{LowerDir}_i \text{ (只读镜像层)}$</span>
+                        <span class="text-slate-400 text-[9.5px]">既然只读层是完全不可修改的，当容器内的进程执行修改文件或删除文件时，Linux 内核究竟是如何在不破坏镜像的前提下完成的？让我们翻到 <strong>Slide 15：写时复制（CoW）与写时追加（Copy-up）</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">Overlay2 存储驱动</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">14</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-indigo-600 h-full w-[35%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 13.html -->
+            <a href="13.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">联合文件系统与 Overlay2</span>
+            <!-- 下一页：无前导零 15.html -->
+            <a href="15.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="15.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-indigo-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200">
+                    <span class="font-bold text-indigo-900 block mb-1">🎯 引导学员理解 Overlay2 四元目录模型与联合挂载的物理实现：</span>
+                    “在 Slide 13 中我们看到，镜像是由多个只读的 Tar 层构成的。那么，Linux 到底是如何把这几层文件无缝融合成一个单层目录供容器使用的呢？这就是 **Overlay2 联合文件系统**。<br/>
+                    1. **四大核心目录（面试与排错重中之重）**：<br/>
+                    - **LowerDir（只读层）**：镜像下载解压后的各个层级（如 Base OS、Python 运行库、业务代码），这些层是绝对只读（Read-Only）的；<br/>
+                    - **UpperDir（读写层）**：当容器启动时，Docker 会在宿主机为该容器专门创建一个空的读写目录。容器运行时创建的新文件、临时日志全部写入这里；<br/>
+                    - **WorkDir（工作区）**：Linux 内核 OverlayFS 在进行文件准备与状态原子操作时的暂存区；<br/>
+                    - **MergedDir（联合视图）**：内核将 LowerDir 和 UpperDir ‘叠放’在一起生成的虚拟挂载目录。容器内的进程看到的 `/` 根目录就是它！<br/>
+                    2. **原生 Linux 挂载命令**：大家看右侧代码，即使完全不用 Docker，我们也可以直接用 `mount -t overlay overlay -o lowerdir=...,upperdir=...,workdir=... merged` 挂载出同样的效果！<br/>
+                    3. **物理存储收益**：<br/>
+                    - **毫秒启动**：启动一个 10GB 的容器，不需要拷贝 10GB 磁盘，只要创建几十字节的空 UpperDir 即可；<br/>
+                    - **内存节约**：同机运行 50 个相同的容器，只读文件在 Linux PageCache 中只占一份物理内存！<br/>
+                    4. **引出下文 Slide 15**：既然只读层不可修改，那如果容器里的程序修改了 `lowerdir` 原本带有的 `/etc/hosts` 或者删除了某个旧文件，内核是如何在底层实现既不污染原始镜像又能对容器透明生效的？让我们翻到 Slide 15 深入拆解 **写时复制（CoW）与 Whiteout 删除白障机制**！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '15.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '13.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

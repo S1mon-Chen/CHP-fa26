@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Slide 21 - Docker 存储体系架构：Volume vs. Bind Mount vs. tmpfs · 现代数据基础设施与云原生算力枢纽</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cloud: {
+                            50: '#ecfeff',
+                            100: '#cffafe',
+                            200: '#a5f3fc',
+                            500: '#06b6d4',
+                            600: '#0891b2',
+                            700: '#0e7490',
+                            800: '#155e75',
+                            900: '#164e63',
+                        },
+                        docker: {
+                            500: '#0db7ed',
+                            600: '#0288d1',
+                        },
+                        accent: {
+                            cyan: '#0891b2',
+                            emerald: '#059669',
+                            purple: '#7c3aed',
+                            amber: '#d97706',
+                            rose: '#e11d48',
+                            indigo: '#4f46e5',
+                            sky: '#0284c7'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans SC', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Font Awesome Icons & KaTeX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true},{left: '$', right: '$', display: false}]});"></script>
+
+    <!-- Custom CSS Utilities -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;800&display=swap');
+        
+        .bg-grid-pattern {
+            background-size: 30px 30px;
+            background-image: 
+                linear-gradient(to right, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 1px, transparent 1px);
+        }
+        .soft-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.04), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden select-none">
+
+    <!-- Header Block -->
+    <header class="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-3">
+            <div class="w-3 h-3 rounded-full bg-purple-600 animate-pulse"></div>
+            <h1 class="text-sm md:text-base font-semibold text-slate-800 tracking-tight">
+                服务端开发与现代数据基础设施 · 第四单元 第 01 讲
+            </h1>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-purple-50 border border-purple-200 text-purple-800 text-xs font-mono font-medium">
+                <i class="fa-solid fa-hard-drive text-purple-600"></i>
+                <span>Part 04 · 存储体系与驱动模型</span>
+            </span>
+            <button id="toggleNotesBtn" onclick="toggleSpeakerNotes()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-purple-600"></i>
+                <span>演讲备注</span>
+            </button>
+            <button id="fullscreenBtn" onclick="toggleFullscreen()" class="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition" title="全屏切换 (F)">
+                <i class="fa-solid fa-expand text-xs"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 relative flex flex-col justify-between p-6 md:p-8 lg:p-10 bg-white bg-grid-pattern overflow-y-auto">
+        <!-- Glow Orbs Background -->
+        <div class="absolute top-10 right-1/4 w-96 h-96 bg-purple-100/40 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-96 h-96 bg-indigo-100/30 rounded-full blur-3xl pointer-events-none"></div>
+
+        <!-- Title Block -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mb-2">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-mono text-xs font-semibold tracking-wider uppercase mb-1">
+                <i class="fa-solid fa-server text-purple-600"></i>
+                <span>Docker Storage Architecture: Volumes vs. Bind Mounts vs. tmpfs</span>
+            </div>
+            <div class="flex flex-col md:flex-row md:items-baseline md:justify-between gap-2">
+                <div>
+                    <h1 class="text-2xl md:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                        Docker 存储体系架构：Volume vs. Bind Mount vs. tmpfs
+                    </h1>
+                    <p class="text-xs md:text-sm font-mono text-slate-600 mt-0.5 font-semibold">
+                        深入对比命名卷、绑定挂载与内存挂载的物理控制权、挂载语法及企业级选型标准
+                    </p>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-purple-300 font-mono text-xs font-bold border border-slate-800 shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-layer-group text-purple-400"></i>
+                        <span>存储驱动隔离 · 生产级选型</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 1: Comparison Table (3 Core Drivers) -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full my-auto">
+            <div class="overflow-x-auto rounded-2xl border border-slate-200 bg-white soft-shadow">
+                <table class="w-full text-left text-xs font-sans">
+                    <thead class="bg-slate-100 text-slate-700 font-mono text-[11px] uppercase tracking-wider border-b border-slate-200">
+                        <tr>
+                            <th class="py-2.5 px-3 font-bold">存储机制</th>
+                            <th class="py-2.5 px-3 font-bold text-indigo-900">宿主机存储位置</th>
+                            <th class="py-2.5 px-3 font-bold text-purple-900">数据填充行为</th>
+                            <th class="py-2.5 px-3 font-bold text-slate-600">支持 Volume 驱动</th>
+                            <th class="py-2.5 px-3 font-bold text-emerald-800">生产推荐应用场景</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 text-[11px] text-slate-700">
+                        <tr class="hover:bg-slate-50/80 transition">
+                            <td class="py-2 px-3 font-bold text-slate-900 font-mono flex items-center gap-1.5">
+                                <i class="fa-solid fa-box-archive text-indigo-600"></i>
+                                <span>Named Volumes（命名卷）</span>
+                            </td>
+                            <td class="py-2 px-3 font-mono text-slate-600">由 Docker 引擎托管 (<code>/var/lib/docker/volumes/</code>)</td>
+                            <td class="py-2 px-3 text-slate-600">初次挂载时<strong>自动从容器内复制</strong>数据</td>
+                            <td class="py-2 px-3 text-emerald-700 font-bold">支持 (NFS, Ceph, S3 等)</td>
+                            <td class="py-2 px-3 text-slate-700 font-semibold">生产级数据库 (MySQL/PostgreSQL) 强持久化</td>
+                        </tr>
+                        <tr class="hover:bg-slate-50/80 transition">
+                            <td class="py-2 px-3 font-bold text-slate-900 font-mono flex items-center gap-1.5">
+                                <i class="fa-solid fa-folder-open text-cyan-600"></i>
+                                <span>Bind Mounts（绑定挂载）</span>
+                            </td>
+                            <td class="py-2 px-3 font-mono text-slate-600">由用户决定宿主机的<strong>任意绝对路径</strong></td>
+                            <td class="py-2 px-3 text-slate-600"><strong>不自动填充</strong>（会直接覆盖容器目录）</td>
+                            <td class="py-2 px-3 text-rose-600 font-semibold">不支持</td>
+                            <td class="py-2 px-3 text-slate-700 font-semibold">本地开发调试、代码热重载 (Hot-Reload)</td>
+                        </tr>
+                        <tr class="hover:bg-slate-50/80 transition">
+                            <td class="py-2 px-3 font-bold text-slate-900 font-mono flex items-center gap-1.5">
+                                <i class="fa-solid fa-memory text-emerald-600"></i>
+                                <span>tmpfs Mount（内存挂载）</span>
+                            </td>
+                            <td class="py-2 px-3 font-mono text-slate-600">仅驻留于<strong>宿主机物理内存 (RAM)</strong> 中</td>
+                            <td class="py-2 px-3 text-slate-600">纯内存读写，不落地磁盘存储</td>
+                            <td class="py-2 px-3 text-rose-600 font-semibold">不支持</td>
+                            <td class="py-2 px-3 text-slate-700 font-semibold">极高频高吞吐敏感密钥、临时加密缓存</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Section 2: Mount Syntax Comparison & CLI Blueprint -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-3">
+            
+            <!-- Left: Named Volume CLI Syntax -->
+            <div class="p-3.5 rounded-2xl border border-purple-200 bg-gradient-to-b from-purple-50/60 to-white soft-shadow flex flex-col justify-between font-mono">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-purple-100 text-purple-950 font-bold text-xs mb-2">
+                        <span class="flex items-center gap-1.5">
+                            <i class="fa-solid fa-terminal text-purple-600"></i>
+                            <span>Named Volume 声明与挂载命令</span>
+                        </span>
+                        <span class="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">生产推荐</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 text-[10px] space-y-1 overflow-x-auto">
+                        <div class="text-slate-500"># 1. 显式创建命名数据卷</div>
+                        <div class="text-cyan-300">$ docker volume create todo-db</div>
+                        <div class="text-slate-500 pt-1"># 2. 挂载命名卷至容器目标路径 (绕过 Overlay2)</div>
+                        <div class="text-amber-300">$ docker run -dp 3000:3000 \</div>
+                        <div class="pl-3 text-emerald-300">--mount type=volume,src=todo-db,target=/etc/todos \</div>
+                        <div class="pl-3 text-slate-300">getting-started</div>
+                    </div>
+                </div>
+                <div class="mt-2 pt-1.5 border-t border-purple-100 text-[9.5px] text-purple-900 flex items-center justify-between">
+                    <span>检查物理路径：<code>docker volume inspect todo-db</code></span>
+                    <i class="fa-solid fa-check text-purple-600"></i>
+                </div>
+            </div>
+
+            <!-- Right: Bind Mount CLI Syntax -->
+            <div class="p-3.5 rounded-2xl border border-cyan-200 bg-gradient-to-b from-cyan-50/60 to-white soft-shadow flex flex-col justify-between font-mono">
+                <div>
+                    <div class="flex items-center justify-between pb-1.5 border-b border-cyan-100 text-cyan-950 font-bold text-xs mb-2">
+                        <span class="flex items-center gap-1.5">
+                            <i class="fa-solid fa-terminal text-cyan-600"></i>
+                            <span>Bind Mount 绑定挂载命令（开发模式）</span>
+                        </span>
+                        <span class="text-[9px] bg-cyan-100 text-cyan-800 px-1.5 py-0.5 rounded">本地热重载</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-950 text-slate-200 text-[10px] space-y-1 overflow-x-auto">
+                        <div class="text-slate-500"># 将宿主机当前目录直接直通挂载进容器 /app</div>
+                        <div class="text-cyan-300">$ docker run -dp 3000:3000 \</div>
+                        <div class="pl-3 text-amber-300">-w /app \</div>
+                        <div class="pl-3 text-emerald-300">--mount type=bind,src="$(pwd)",target=/app \</div>
+                        <div class="pl-3 text-slate-300">node:18-alpine sh -c "yarn install && yarn run dev"</div>
+                    </div>
+                </div>
+                <div class="mt-2 pt-1.5 border-t border-cyan-100 text-[9.5px] text-cyan-900 flex items-center justify-between">
+                    <span>特性：源码双向实时同步，配合 Nodemon 实现秒级重载</span>
+                    <i class="fa-solid fa-bolt text-cyan-600"></i>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="relative z-10 max-w-6xl mx-auto w-full mt-2">
+            <div class="p-3 bg-slate-900 rounded-2xl border border-slate-800 text-slate-300 font-mono text-[10px] flex flex-col md:flex-row items-center justify-between gap-3 shadow-xl">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                        <i class="fa-solid fa-hard-drive"></i>
+                    </span>
+                    <div>
+                        <span class="text-purple-400 font-bold block text-xs font-sans">架构决断：生产环境数据库持久化首选命名卷 (Named Volumes)，本地研发调试使用绑定挂载 (Bind Mounts)</span>
+                        <span class="text-slate-400 text-[9.5px]">掌握了存储驱动选型与命令语法后，我们如何在实战中完成 Todo 应用从 SQLite 到 MySQL 的持久化演练并掌握容器网络拓扑？让我们翻到 <strong>Slide 22：存储实战演练与数据库持久化</strong>！</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400 text-[9px]">存储驱动架构</span>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer Block -->
+    <footer class="h-16 border-t border-slate-200 bg-white px-6 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-4">
+            <div class="text-xs font-mono text-slate-500">
+                <span id="currentSlideNum" class="text-slate-900 font-bold">21</span> / <span id="totalSlidesNum">40</span> Slides
+            </div>
+            <div class="w-32 md:w-48 bg-slate-100 h-1.5 rounded-full overflow-hidden border border-slate-200">
+                <div class="bg-purple-600 h-full w-[52.5%] transition-all duration-300"></div>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-3">
+            <!-- 上一页：无前导零 20.html -->
+            <a href="20.html" title="上一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-left text-xs"></i>
+            </a>
+            <span class="text-xs font-mono text-slate-600 hidden md:inline">Docker 存储体系架构</span>
+            <!-- 下一页：无前导零 22.html -->
+            <a href="22.html" title="下一页" class="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition flex items-center justify-center">
+                <i class="fa-solid fa-chevron-right text-xs"></i>
+            </a>
+        </div>
+
+        <div class="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono">
+            <span class="flex items-center gap-1">
+                <a href="22.html" title="下一页" class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:bg-purple-600 hover:text-white transition flex items-center justify-center">
+                    <i class="fa-solid fa-arrow-right text-[11px]"></i>
+                </a>
+                <span class="ml-1 text-slate-500">翻页</span>
+            </span>
+            <span><kbd onclick="toggleFullscreen()" class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 cursor-pointer hover:bg-slate-200">F</kbd> 全屏</span>
+        </div>
+    </footer>
+
+    <!-- Speaker Notes Drawer -->
+    <div id="speakerNotesDrawer" class="hidden fixed inset-y-0 right-0 w-full md:w-96 bg-white border-l border-slate-200 z-50 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300">
+        <div>
+            <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
+                <div class="flex items-center gap-2 text-purple-700 font-semibold text-sm">
+                    <i class="fa-solid fa-sticky-note"></i>
+                    <span>Speaker Notes / 讲师讲稿</span>
+                </div>
+                <button onclick="toggleSpeakerNotes()" class="text-slate-400 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-4 text-xs md:text-sm text-slate-700 leading-relaxed overflow-y-auto max-h-[calc(100vh-160px)] pr-2">
+                <div class="p-3 rounded-lg bg-purple-50 border border-purple-200">
+                    <span class="font-bold text-purple-900 block mb-1">🎯 引导学员掌握 Docker 三大存储驱动的技术差异与企业级选型标准：</span>
+                    “在上一页中，我们明确了容器生命周期的短暂性（Ephemeral）与状态持久化之间的矛盾。现在我们来看看 Docker 引擎原生提供的三大存储挂载机制：<br/>
+                    1. **命名卷 (Named Volumes)**：<br/>
+                    - 由 Docker 引擎统一管理（通常位于 `/var/lib/docker/volumes/` 下）；<br/>
+                    - **数据填充行为**：当命名卷首次挂载到一个非空容器目录时，容器内原有的数据会自动‘拷贝填充’到卷中；<br/>
+                    - **生产地位**：由于其隔离性好、支持网络存储驱动（NFS/Ceph/S3），是生产环境部署数据库（MySQL/Redis）的绝对首选。<br/>
+                    2. **绑定挂载 (Bind Mounts)**：<br/>
+                    - 允许开发者将宿主机上的任意绝对路径（如项目源码目录）直接挂载进容器内部；<br/>
+                    - **数据填充行为**：不自动填充。如果宿主目录为空，会直接把容器内的挂载点覆盖为空！<br/>
+                    - **开发地位**：本地开发和热重载（Hot-Reload）的利器，配合 Nodemon 实现代码修改秒级生效。<br/>
+                    3. **内存挂载 (tmpfs Mount)**：<br/>
+                    - 数据仅保存在宿主机的内存 RAM 中，断电或容器退出即失，适用于极高性能要求或敏感信息的零落盘处理。<br/>
+                    4. **引出下文 Slide 22**：搞清了存储驱动的概念后，我们如何在实战中为 Todo 应用挂载命名卷以实现 SQLite 数据库跨重启持久化？让我们翻到 Slide 22！”
+                </div>
+            </div>
+        </div>
+        <div class="text-xs font-mono text-slate-400 pt-4 border-t border-slate-200">
+            Press ESC or click X to close
+        </div>
+    </div>
+
+    <!-- Script Block -->
+    <script>
+        function toggleSpeakerNotes() {
+            document.getElementById('speakerNotesDrawer').classList.toggle('hidden');
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.error(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // 键盘交互：支持左右箭头无前导零翻页、F全屏、N备注、ESC关闭
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'ArrowRight') {
+                window.location.href = '22.html'; // 保证无前导零
+            } else if (e.key === 'ArrowLeft') {
+                window.location.href = '20.html'; // 保证无前导零
+            } else if (e.key === 'f' || e.key === 'F') {
+                toggleFullscreen();
+            } else if (e.key === 'n' || e.key === 'N') {
+                toggleSpeakerNotes();
+            } else if (e.key === 'Escape') {
+                document.getElementById('speakerNotesDrawer').classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
