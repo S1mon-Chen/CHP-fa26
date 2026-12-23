@@ -17,6 +17,7 @@ import SuccessModal from './components/SuccessModal'
 
 // 导入页面
 import HomePage from './pages/HomePage'
+import SemanticSearchPage from './pages/SemanticSearchPage'
 import RecommendationsPage from './pages/RecommendationsPage'
 import BookDetailPage from './pages/BookDetailPage'
 import OrdersPage from './pages/OrdersPage'
@@ -35,6 +36,8 @@ function AppContent({ currentPage, setCurrentPage }) {
 
   // 根据当前页面和状态渲染不同的内容
   const renderContent = () => {
+    // Keep the search state mounted while the reader opens and closes a result.
+    if (currentPage === 'semantic') return <SemanticSearchPage />
     if (showDetail) {
       return <BookDetailPage backLabel={currentPage === 'recommendations' ? '返回好友在读' : '返回书架'} />
     }

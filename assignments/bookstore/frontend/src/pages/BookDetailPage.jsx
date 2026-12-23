@@ -46,6 +46,7 @@ export default function BookDetailPage({ backLabel = '返回书架' }) {
     <Button onClick={backToHome}>{backLabel}</Button>
     <h2>{currentBook.title}</h2>
     {book ? <><p>{book.author} · {currentBook.category}</p>
+      {currentBook.description && <p>{currentBook.description}</p>}
       <p className="product-price">¥{Number(book.price).toFixed(2)}</p><p>库存 <b>{book.stock}</b> 本</p>
       <Button type="primary" disabled={!book.stock} onClick={() => currentUser ? addToCart(book) : setIsLoginModalOpen(true)}>加入购物车</Button>
     </> : <p role="status">{!reply ? '正在读取详情…' : reply.status === 429 ? '访问频繁，请稍后刷新。' : '图书详情暂时不可用。'}</p>}

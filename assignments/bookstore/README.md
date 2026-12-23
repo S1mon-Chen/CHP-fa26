@@ -13,6 +13,14 @@ bash start.sh
 
 打开 [本机电子书店](http://127.0.0.1:5173/)。访客可以检索和查看图书。购买时使用 `student` / `bookstore-demo-2026` 登录，也可以注册自己的读者账号。Ctrl+C 或 `bash stop.sh` 停止本项目。账户、订单、库存和快照保存在专用 MySQL 卷中。启动脚本会为已有卷执行增量迁移。
 
+## AI 语义搜书（作业 11）
+
+启动脚本会在本机启用 [Milvus、Attu 与 Ollama](compose.semantic.yml)。首次运行需要下载镜像和约 1.2 GB 的 bge-m3 模型，后续运行复用 Docker 卷。若只需旧版书城，可执行 `WITH_SEMANTIC=0 bash start.sh`，此时语义接口需要另行启动向量服务。
+
+访客可在导航里打开“AI 语义搜书”，输入“两台服务器同时修改订单，怎样避免互相覆盖？”。[首次结果](evidence/11-semantic.png)中《设计数据密集型应用》排在首位。选“计算机”、最高价 100 元并再次搜索，[结果](evidence/11-filter.png)只保留两本，点击封面打开详情。打开 [Attu](http://127.0.0.1:18088/)，点“连接”进入 `milvus:19530`，在 `default` 库选择 `book_vectors`，点 `embedding` 的“索引”页可查看 [HNSW 参数](evidence/11-attu-index.png)。
+
+[入库脚本](scripts/init_vectors.py)只索引 MySQL 中书号 1 至 12 的样书，跳过用于压测的模拟书目。修改样书文本或价格后，运行 `python3 scripts/init_vectors.py` 同步。执行 `bash verify.sh 11` 可只读核对索引、真实余弦排名、筛选、详情与输入校验。完整的提交说明见[作业 11](../assignment11/README.md)。
+
 ## 好友在读（作业 10）
 
 登录 `student`，打开导航栏的“好友在读”。初始书单依次为《活着》《艺术的故事》《置身事内》《乡土中国》。点击封面进入详情页，可以从详情页返回书单。书城启动后，执行 `bash verify.sh 10` 可只读核对登录、推荐排序和图书详情。

@@ -32,6 +32,10 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
     key: 'recommendations', label: '好友在读',
     onClick: () => { setCurrentPage('recommendations'); setShowDetail(false); setIsMenuOpen(false); }
   };
+  const semanticSearch = {
+    key: 'semantic', label: 'AI 语义搜书',
+    onClick: () => { setCurrentPage('semantic'); setShowDetail(false); setIsMenuOpen(false); }
+  };
 
   return (
     <AntHeader className="app-header">
@@ -49,7 +53,7 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
         {/* 搜索框 - 桌面版 */}
         <div className="search-desktop">
           <Input
-            placeholder="搜索书籍"
+            placeholder="搜索书名或作者"
             prefix={<SearchOutlined />}
             className="search-input"
             value={searchKeyword}
@@ -65,6 +69,7 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
             selectedKeys={[currentPage]}
             items={[
               { key: 'home', label: '图书商城', onClick: () => { setCurrentPage('home'); setShowDetail(false); } },
+              semanticSearch,
               recommendations,
               { key: 'orders', label: '订单列表', onClick: () => { setCurrentPage('orders'); setShowDetail(false); } },
               ...(currentUser?.role === 'ADMIN' ? [{ key: 'statistics', label: '销量统计', onClick: () => { setCurrentPage('statistics'); setShowDetail(false); } }] : []),
@@ -115,7 +120,7 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
       {isMenuOpen && (
         <div className="search-mobile">
           <Input
-            placeholder="搜索书籍"
+            placeholder="搜索书名或作者"
             prefix={<SearchOutlined />}
             className="search-input"
             value={searchKeyword}
@@ -131,6 +136,7 @@ const Header = ({ currentPage, setCurrentPage, setShowDetail }) => {
           className="mobile-nav-menu"
           items={[
             { key: 'home', label: '图书商城', onClick: () => { setCurrentPage('home'); setShowDetail(false); setIsMenuOpen(false); } },
+            semanticSearch,
             recommendations,
             { key: 'orders', label: '订单列表', onClick: () => { setCurrentPage('orders'); setShowDetail(false); setIsMenuOpen(false); } },
             ...(currentUser?.role === 'ADMIN' ? [{ key: 'statistics', label: '销量统计', onClick: () => { setCurrentPage('statistics'); setShowDetail(false); setIsMenuOpen(false); } }] : []),

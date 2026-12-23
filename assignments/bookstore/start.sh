@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source scripts/java-env.sh
+semantic=${WITH_SEMANTIC:-1}
+vectors() { docker compose -f compose.semantic.yml "$@"; }
 for tool in docker mvn npm node python3; do
   command -v "$tool" >/dev/null || { echo "缺少运行依赖 $tool" >&2; exit 1; }
 done
@@ -31,6 +33,7 @@ pids=()
 cleanup() {
   for pid in ${pids[@]+"${pids[@]}"}; do kill "$pid" 2>/dev/null || true; done
   wait || true
+  if [[ "$semantic" == 1 ]]; then vectors stop; fi
   docker compose stop
   rm -f "logs/stop-$$" logs/launcher.pid
 }
@@ -53,6 +56,13 @@ export JWT_SECRET=${JWT_SECRET:-$(python3 -c 'import base64, secrets; print(base
 for migration in infra/migrations/*.sql; do
   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --default-character-set=utf8mb4' < "$migration"
 done
+if [[ "$semantic" == 1 ]]; then
+  vectors up -d --wait --wait-timeout 150
+  if ! vectors exec -T ollama ollama show bge-m3 >/dev/null 2>&1; then
+    vectors exec -T ollama ollama pull bge-m3
+  fi
+  python3 scripts/init_vectors.py
+fi
 export DEMO_ENABLED=true DEMO_FAILURE_ENABLED=true
 launch() {
   local name="$1"
@@ -83,6 +93,9 @@ PY
 echo "$$" > logs/launcher.pid
 echo '电子书店 http://127.0.0.1:5173/  ·  另开终端执行 bash verify.sh'
 echo 'Neo4j Browser http://127.0.0.1:7474/browser/  ·  Ctrl+C 停止本项目，MySQL 和 Neo4j 数据保留。'
+if [[ "$semantic" == 1 ]]; then
+  echo 'AI 语义搜书 · Attu http://127.0.0.1:18088/ · 连接 milvus:19530 · 另开终端执行 bash verify.sh 11'
+fi
 while [[ ! -e "logs/stop-$$" ]]; do
   for pid in "${pids[@]}"; do kill -0 "$pid" 2>/dev/null || { echo '服务退出，请查看 logs/' >&2; exit 1; }; done
   sleep 2
